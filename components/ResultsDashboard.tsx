@@ -1,304 +1,154 @@
+import { currencyLabel, quoteLabel } from '../services/currency';
+import { Research } from './Research';
+import type { Study, Options } from '../services/research';
 import React, { useState } from 'react';
-import type { StrategyResult } from '../types';
-import { MetricCard } from './MetricCard';
+import { getAssetById } from '../data/assetRegistry';
+import { formatCurrency, formatPercentage } from '../utils';
+import { download, csv, reportData, workbook } from '../services/exports';
+import type { SimulationParams, StrategyResult } from '../types';
 import { ComparisonTable } from './ComparisonTable';
 import { PortfolioChart } from './PortfolioChart';
 import { InvestmentChart } from './InvestmentChart';
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from './ui/Card';
-import { Tabs, TabsList, TabsTrigger, TabsContent } from './ui/Tabs';
+import { Ledger } from './Ledger';
 import { useLanguage } from '../i18n/LanguageProvider';
-import { getTranslatedStrategyName } from '../i18n';
+import { CHART_COLORS } from './chartConfig';
 
-interface ResultsDashboardProps {
+interface Props {
     results: StrategyResult[] | null;
+    params: SimulationParams | null;
+    changed: boolean;
     isLoading: boolean;
 }
 
-const LoadingSpinner: React.FC = () => {
-    const { t } = useLanguage();
-    return (
-        <div className="flex flex-col justify-center items-center h-full gap-6">
-            <div className="loader-premium" />
-            <div className="text-center space-y-2">
-                <p className="text-foreground font-medium text-balance">{t('results.loading') || 'Running simulation...'}</p>
-                <p className="text-muted-foreground text-sm text-pretty">
-                    {t('results.loadingDescription') || 'Analyzing market data and strategies'}
-                </p>
+export function ResultsDashboard({ results, params, changed, isLoading }: Props) {
+    const { t: translate, getLocale } = useLanguage();
+    const t = (key: string) => currencyLabel(translate(key), params?.currency);
+    const [controls, setControls] = useState<Partial<Record<Study, Options>>>({});
+    const [view, setView] = useState<'overview' | Study>('overview');
+    const [chart, setChart] = useState<'portfolioValue' | 'assetAccumulated' | 'averageCostBasis' | 'periodInvestment' | 'cash'>('portfolioValue');
+    const [log, setLog] = useState(false);
+    const [baseline, setBaseline] = useState<{ results: StrategyResult[]; params: SimulationParams } | null>(null);
+    const [busy, setBusy] = useState(false);
+    const [failed, setFailed] = useState(false);
+    if (isLoading || !params || !results) return <div className="panel py-16 text-center" role="status">
+        {isLoading ? t('results.loading') : t('results.initialState.description')}
+    </div>;
+
+    const { assetId, timeSeries } = results[0];
+    const first = timeSeries[0].date;
+    const last = timeSeries.at(-1)!.date;
+    const asset = getAssetById(assetId)!;
+    const fallback = timeSeries.filter(p => p.scheduled && p.signalRsi == null).length;
+    const money = (value: number) => formatCurrency(value, getLocale(), params.currency);
+    const labels = {
+        portfolioValue: t('results.charts.tabPortfolioValue'), cash: t('plan.cash'),
+        assetAccumulated: t('results.charts.tabAssetAccumulated'),
+        averageCostBasis: t('results.charts.tabAvgCostBasis'),
+        periodInvestment: t('results.charts.tabPeriodInvestment'),
+    };
+
+    async function exportFile(kind: 'summary' | 'ledger' | 'xlsx') {
+        setBusy(true);
+        setFailed(false);
+        try {
+            const data = reportData(results!, params!);
+            const file = kind === 'xlsx' ? await workbook(data)
+                : new Blob([csv(data[kind])], { type: 'text/csv;charset=utf-8' });
+            download(`${assetId}-${params!.currency}-${first}-${last}-${kind === 'xlsx' ? 'report.xlsx' : kind + '.csv'}`, file);
+        } catch { setFailed(true); }
+        finally { setBusy(false); }
+    }
+
+    return <div className="report space-y-5">
+        {changed && <div role="status" className="no-print text-sm bg-accent/10 p-3 rounded-lg">{t('plan.changed')}</div>}
+        <nav className="study-nav no-print">
+            {(['overview', 'rolling', 'stress', 'sensitivity'] as const).map(tab =>
+                <button type="button" key={tab} aria-pressed={view === tab} onClick={() => setView(tab)}>
+                    {t('research.' + tab)}
+                </button>)}
+        </nav>
+        {view !== 'overview' ? <div key={JSON.stringify(params) + view}><Research params={params} mode={view} previous={controls[view]}
+            remember={options => setControls(prev => ({ ...prev, [view]: options }))} /></div> : <>
+        <div className="report-header">
+            <h2 className="font-semibold text-xl">{assetId} · {t('plan.' + params.fundingMode)}</h2>
+            <p className="mt-1 text-sm">{first} – {last} · {t('plan.' + params.frequency)} · {t('form.baseBudget')} {money(params.baseBudget)} · {timeSeries.filter(p => p.scheduled).length} {t('results.periods')}</p>
+            {params.fundingMode === 'fixed' && <p className="text-sm mt-1">
+                {t('plan.recurringDeposit')} {money(params.recurringDeposit ?? params.baseBudget)} · {t('plan.' + params.fundingFrequency)}
+                {' · '}{t('plan.deposits')} {money(results[0].metrics.totalUsdInvested)}
+            </p>}
+            {(params.startDate < first || params.endDate > last) &&
+                <p className="hint">{t('plan.requestedRange')} {params.startDate} – {params.endDate}</p>}
+            <p className="hint mt-1">{t('plan.adjusted')} · {t(params.wholeShares && asset.unit === 'shares' ? 'plan.wholeShares' : 'plan.fractional')} · {quoteLabel(asset.quoteCurrency, params.currency)}</p>
+            {fallback > 0 && <p className="hint">{t('results.rsiFallback')} {fallback}</p>}
+            <div className="flex flex-wrap gap-2 mt-3 no-print">
+                {(['summary','ledger','xlsx'] as const).map(k => <button className="action" disabled={busy} key={k}
+                    onClick={() => exportFile(k)}>{t('plan.export' + k)}</button>)}
+                <button className="action" onClick={() => setBaseline(baseline ? null : { params, results })}>
+                    {t(baseline ? 'plan.unpin' : 'plan.pin')}
+                </button>
+                <button className="action" onClick={() => window.print()}>{t('plan.print')}</button>
             </div>
+            {failed && <p role="alert">{t('plan.exportError')}</p>}
         </div>
-    );
-};
-
-const InitialState: React.FC = () => {
-    const { t } = useLanguage();
-    return (
-        <Card className="h-full flex flex-col justify-center items-center text-center p-10 border-dashed border-2 border-primary/20 bg-primary/5">
-            <div className="mb-8">
-                <div className="p-5 rounded-2xl bg-primary/10 border border-primary/30">
-                    <svg
-                        xmlns="http://www.w3.org/2000/svg"
-                        width="56"
-                        height="56"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="1.5"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        className="text-primary"
-                    >
-                        <path d="M3 3v18h18" />
-                        <path d="m19 9-5 5-4-4-3 3" />
-                    </svg>
-                </div>
+        {baseline && <div className="panel no-print">
+            <h2>{t('plan.baseline')} · {baseline.params.selectedAsset} · {t('plan.' + baseline.params.frequency)}
+                {' · '}{formatCurrency(baseline.params.baseBudget,getLocale(),baseline.params.currency)} · {t('plan.' + baseline.params.fundingMode)}</h2>
+            <p className="hint mt-1">{baseline.results[0].timeSeries[0].date} – {baseline.results[0].timeSeries.at(-1)!.date}</p>
+            {baseline.results === results ? <p className="mt-2">{t('plan.pinNote')}</p> :
+                <div className="overflow-x-auto mt-2 ledger">
+                    <table className="w-full text-right whitespace-nowrap">
+                        <thead><tr>
+                            {['strategy','deposits','value','netProfit','totalCosts'].map(k => <th key={k}>{t('plan.' + k)}</th>)}
+                            <th>ROI</th>
+                        </tr></thead>
+                        <tbody>{results.map((r,i) => [baseline.results.find(b => b.strategyName === r.strategyName), r].map((row,j) => row &&
+                            <tr key={i + '-' + j} className={j ? 'bg-primary/10' : ''}>
+                                <td>{t('strategies.' + r.strategyName)} · {t(j ? 'plan.current' : 'plan.baseline')}</td>
+                                {[row.metrics.totalUsdInvested, row.metrics.finalPortfolioValue, row.metrics.netProfit, row.metrics.totalCosts]
+                                    .map((v,k) => <td key={k}>{formatCurrency(v, getLocale(), row.currency)}</td>)}
+                                <td>{formatPercentage(row.metrics.roiPercentage)}</td>
+                            </tr>))}</tbody>
+                    </table>
+                </div>}
+        </div>}
+        <section className="panel overview no-print">
+            <div className="strategy-strip">
+                {results.map(({ strategyName, metrics: m }, i) => <div key={strategyName}>
+                    <h3><span style={{ background: CHART_COLORS[i].stroke }} />{t('strategies.' + strategyName)}</h3>
+                    <strong>{money(m.finalPortfolioValue)}</strong>
+                    <p className="hint">{t('plan.netProfit')} {money(m.netProfit)} · {formatPercentage(m.roiPercentage)}</p>
+                    <p className="hint">{t('plan.cash')} {money(m.cash)}</p>
+                </div>)}
             </div>
-
-            <CardHeader className="p-0 max-w-lg">
-                <CardTitle className="text-2xl md:text-3xl text-primary mb-3 text-balance">
-                    {t('results.initialState.title')}
-                </CardTitle>
-                <CardDescription className="mt-3 text-base leading-relaxed text-pretty">
-                    {t('results.initialState.description')}
-                </CardDescription>
-            </CardHeader>
-
-            <CardContent className="p-0 mt-8">
-                <div className="flex flex-wrap items-center justify-center gap-4 text-sm">
-                    {/* Feature badges */}
-                    {['DCA', 'RSI-based', 'Value Averaging'].map((feature) => (
-                        <div
-                            key={feature}
-                            className="flex items-center gap-2 px-4 py-2 rounded-full bg-primary/10 border border-primary/20"
-                        >
-                            <svg
-                                xmlns="http://www.w3.org/2000/svg"
-                                width="14"
-                                height="14"
-                                viewBox="0 0 24 24"
-                                fill="none"
-                                stroke="currentColor"
-                                strokeWidth="2"
-                                strokeLinecap="round"
-                                strokeLinejoin="round"
-                                className="text-green-500"
-                            >
-                                <path d="M12 22c5.523 0 10-4.477 10-10S17.523 2 12 2 2 6.477 2 12s4.477 10 10 10z" />
-                                <path d="m9 12 2 2 4-4" />
-                            </svg>
-                            <span className="text-foreground/80 font-medium">{feature}</span>
-                        </div>
-                    ))}
+            <div className="flex justify-between flex-wrap items-center gap-2 my-4">
+                <div className="chart-picker">
+                    {(Object.keys(labels) as (keyof typeof labels)[]).map(k => <button key={k}
+                        aria-pressed={chart === k} onClick={() => setChart(k)}>{labels[k]}</button>)}
                 </div>
-            </CardContent>
-        </Card>
-    );
-};
-
-// Chart icons
-const LineChartIcon = () => (
-    <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-        <path d="M3 3v18h18" />
-        <path d="m19 9-5 5-4-4-3 3" />
-    </svg>
-);
-
-const BarChartIcon = () => (
-    <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-        <line x1="12" y1="20" x2="12" y2="10" />
-        <line x1="18" y1="20" x2="18" y2="4" />
-        <line x1="6" y1="20" x2="6" y2="16" />
-    </svg>
-);
-
-const CostIcon = () => (
-    <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-        <line x1="12" y1="1" x2="12" y2="23" />
-        <path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6" />
-    </svg>
-);
-
-const StackIcon = () => (
-    <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-        <ellipse cx="12" cy="5" rx="9" ry="3" />
-        <path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3" />
-        <path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5" />
-    </svg>
-);
-
-// Log Scale Toggle Component
-const LogScaleToggle: React.FC<{
-    enabled: boolean;
-    onChange: (enabled: boolean) => void;
-    label: string;
-}> = ({ enabled, onChange, label }) => (
-    <label className="inline-flex items-center gap-2 cursor-pointer select-none">
-        <div className="relative">
-            <input
-                type="checkbox"
-                checked={enabled}
-                onChange={(e) => onChange(e.target.checked)}
-                className="sr-only peer"
-            />
-            <div className="w-10 h-5 bg-secondary/60 border border-border/40 rounded-full peer peer-checked:bg-primary/80 peer-checked:border-primary/60 transition-all duration-200" />
-            <div className="absolute left-0.5 top-0.5 w-4 h-4 bg-muted-foreground/60 rounded-full peer-checked:translate-x-5 peer-checked:bg-white transition-all duration-200 shadow-sm" />
+                {chart !== 'periodInvestment' && chart !== 'cash' && <label className="check">
+                    <input type="checkbox" checked={log} onChange={e => setLog(e.target.checked)} />
+                    {t('results.charts.logScaleToggle')}</label>}
+            </div>
+            {chart === 'periodInvestment' ? <InvestmentChart data={results} />
+                : <PortfolioChart data={results} dataKey={chart} useLogScale={log && chart !== 'cash'} />}
+        </section>
+        <ComparisonTable results={results} />
+        <div className="no-print" key={JSON.stringify(params)}><Ledger results={results} /></div>
+        <div className="print-settings">
+            <h3>{t('form.title')}</h3>
+            {(['commissionPct','minCommission','spreadPct','slippagePct','minOrder','fxFeePct'] as const)
+                .map(key => <span key={key}>{t('plan.' + key)} {params[key]}</span>)}
+            <div>
+                {([params.fundingMode === 'fixed' ? 'initialCash' : 'openingInvestment','cashRate','depositLimit'] as const).map(key =>
+                    <span key={key}>{t('plan.' + key)} {params[key === 'openingInvestment' ? 'initialCash' : key]}</span>)}
+                <span>{t('plan.shortfallPolicy')} · {t('plan.' + params.shortfallPolicy)}</span>
+            </div>
+            <div>RSI · {(['ExtremeLow','Low','High','ExtremeHigh'] as const).map(k =>
+                <span key={k}>{t('form.rsi' + k)} {params[`rsi${k}`]} → {money(params[`budget${k}`])}</span>)}</div>
+            <div>VA · {t('form.periodGrowth')} {money(params.vaPeriodGrowth)} · {t('form.maxBuyCap')} {money(params.vaMaxBuyCap)} · {t('form.maxSellCap')} {money(params.allowSales ? params.vaMaxSellCap : 0)}</div>
+            {params.extraStrategies?.map(name => <span key={name}>{t('strategies.' + name)} · {t('research.' + name)}</span>)}
+            <p>{t('footer.disclaimer')}</p>
         </div>
-        <span className="text-sm font-medium text-muted-foreground peer-checked:text-foreground">
-            {label}
-        </span>
-    </label>
-);
-
-// Tab configuration type
-type ChartTabKey = 'portfolioValue' | 'assetAccumulated' | 'avgCostBasis' | 'periodInvestment';
-
-interface ChartTabConfig {
-    key: ChartTabKey;
-    titleKey: string;
-    descriptionKey: string;
-    tabLabelKey: string;
-    icon: React.ReactNode;
-    dataKey?: 'portfolioValue' | 'assetAccumulated' | 'averageCostBasis';
-    isBarChart?: boolean;
+        </>}
+    </div>;
 }
-
-export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({ results, isLoading }) => {
-    const { language, t } = useLanguage();
-    const [useLogScale, setUseLogScale] = useState(false);
-    const [activeTab, setActiveTab] = useState<ChartTabKey>('portfolioValue');
-
-    // Chart tab configurations
-    const chartTabs: ChartTabConfig[] = [
-        {
-            key: 'portfolioValue',
-            titleKey: 'results.charts.portfolioValueTitle',
-            descriptionKey: 'results.charts.portfolioValueDescription',
-            tabLabelKey: 'results.charts.tabPortfolioValue',
-            icon: <LineChartIcon />,
-            dataKey: 'portfolioValue',
-        },
-        {
-            key: 'assetAccumulated',
-            titleKey: 'results.charts.assetAccumulatedTitle',
-            descriptionKey: 'results.charts.assetAccumulatedDescription',
-            tabLabelKey: 'results.charts.tabAssetAccumulated',
-            icon: <StackIcon />,
-            dataKey: 'assetAccumulated',
-        },
-        {
-            key: 'avgCostBasis',
-            titleKey: 'results.charts.avgCostBasisTitle',
-            descriptionKey: 'results.charts.avgCostBasisDescription',
-            tabLabelKey: 'results.charts.tabAvgCostBasis',
-            icon: <CostIcon />,
-            dataKey: 'averageCostBasis',
-        },
-        {
-            key: 'periodInvestment',
-            titleKey: 'results.charts.periodInvestmentTitle',
-            descriptionKey: 'results.charts.periodInvestmentDescription',
-            tabLabelKey: 'results.charts.tabPeriodInvestment',
-            icon: <BarChartIcon />,
-            isBarChart: true,
-        },
-    ];
-
-    const activeTabConfig = chartTabs.find(tab => tab.key === activeTab) || chartTabs[0];
-
-    if (isLoading) {
-        return <div className="h-[600px] flex items-center justify-center"><LoadingSpinner /></div>;
-    }
-
-    if (!results) {
-        return <InitialState />;
-    }
-
-    const bestAssetAccumulated = Math.max(...results.map(r => r.metrics.totalAssetAccumulated));
-    const bestRoi = Math.max(...results.map(r => r.metrics.roiPercentage));
-    const mostEfficient = Math.min(...results.map(r => r.metrics.totalUsdInvested));
-    const lowestDrawdown = Math.min(...results.map(r => r.metrics.maxDrawdown));
-
-    const getStrategyName = (strategyKey: string) => getTranslatedStrategyName(strategyKey, language);
-
-    return (
-        <div className="space-y-8 fade-in">
-            {/* Metric Cards */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-5 stagger-fade">
-                <MetricCard
-                    title={t('results.metrics.bestAsset') || t('results.metrics.bestBtc')}
-                    value={`${bestAssetAccumulated.toFixed(4)}`}
-                    description={getStrategyName(results.find(r => r.metrics.totalAssetAccumulated === bestAssetAccumulated)?.strategyName || '')}
-                />
-                <MetricCard
-                    title={t('results.metrics.highestRoi')}
-                    value={`${bestRoi.toFixed(2)}%`}
-                    description={getStrategyName(results.find(r => r.metrics.roiPercentage === bestRoi)?.strategyName || '')}
-                />
-                <MetricCard
-                    title={t('results.metrics.mostCapitalEfficient')}
-                    value={`$${mostEfficient.toLocaleString()}`}
-                    description={getStrategyName(results.find(r => r.metrics.totalUsdInvested === mostEfficient)?.strategyName || '')}
-                />
-                <MetricCard
-                    title={t('results.metrics.lowestDrawdown')}
-                    value={`${lowestDrawdown.toFixed(2)}%`}
-                    description={getStrategyName(results.find(r => r.metrics.maxDrawdown === lowestDrawdown)?.strategyName || '')}
-                />
-            </div>
-
-            {/* Comparison Table */}
-            <ComparisonTable results={results} />
-
-            {/* Tabbed Charts */}
-            <Card className="glass-panel card-glow overflow-hidden">
-                <CardHeader className="pb-4">
-                    <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-                        <div className="flex items-center gap-3">
-                            <div className="p-2 rounded-lg bg-primary/10 border border-primary/20">
-                                {activeTabConfig.icon}
-                            </div>
-                            <div>
-                                <CardDescription className="text-base text-balance">
-                                    {t(activeTabConfig.descriptionKey)}
-                                </CardDescription>
-                            </div>
-                        </div>
-                        {!activeTabConfig.isBarChart && (
-                            <LogScaleToggle
-                                enabled={useLogScale}
-                                onChange={setUseLogScale}
-                                label={t('results.charts.logScaleToggle') || 'Log Scale'}
-                            />
-                        )}
-                    </div>
-                </CardHeader>
-                <CardContent className="pt-0">
-                    <Tabs defaultValue="portfolioValue" className="w-full" onTabChange={setActiveTab}>
-                        <TabsList className="w-full sm:w-auto flex-wrap">
-                            {chartTabs.map(tab => (
-                                <TabsTrigger key={tab.key} value={tab.key} icon={tab.icon}>
-                                    {t(tab.tabLabelKey) || tab.key}
-                                </TabsTrigger>
-                            ))}
-                        </TabsList>
-
-                        <TabsContent value="portfolioValue">
-                            <PortfolioChart data={results} dataKey="portfolioValue" useLogScale={useLogScale} />
-                        </TabsContent>
-
-                        <TabsContent value="assetAccumulated">
-                            <PortfolioChart data={results} dataKey="assetAccumulated" useLogScale={useLogScale} />
-                        </TabsContent>
-
-                        <TabsContent value="avgCostBasis">
-                            <PortfolioChart data={results} dataKey="averageCostBasis" useLogScale={useLogScale} />
-                        </TabsContent>
-
-                        <TabsContent value="periodInvestment">
-                            <InvestmentChart data={results} />
-                        </TabsContent>
-                    </Tabs>
-                </CardContent>
-            </Card>
-        </div>
-    );
-};

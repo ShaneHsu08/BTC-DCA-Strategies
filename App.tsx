@@ -1,10 +1,13 @@
+import { runPortfolioStrategies, type Portfolio } from './services/portfolio';
+import { PortfolioDashboard } from './components/PortfolioDashboard';
+import { checkedParams, defaults, linkedParams } from './services/plans';
 import React, { useState, useCallback } from 'react';
 import { Header } from './components/Header';
 import { InputForm } from './components/InputForm';
 import { ResultsDashboard } from './components/ResultsDashboard';
 import { runSimulation } from './services/simulationService';
 import type { SimulationParams, StrategyResult } from './types';
-import { fetchPriceData } from './services/apiService';
+import { priceHistory, portfolioHistory } from './services/apiService';
 import { useLanguage } from './i18n/LanguageProvider';
 
 // Social icons
@@ -22,50 +25,59 @@ const TwitterIcon: React.FC<{ className?: string }> = ({ className }) => (
 
 const App: React.FC = () => {
     const { t } = useLanguage();
-    const [simulationParams, setSimulationParams] = useState<SimulationParams>({
-        selectedAsset: 'BTC',
-        frequency: 'weekly',
-        baseBudget: 500,
-        startDate: '2024-09-20',
-        endDate: '2025-09-20',
-
-        // Dynamic DCA Defaults
-        rsiExtremeLow: 30,
-        budgetExtremeLow: 1000,
-        rsiLow: 40,
-        budgetLow: 750,
-        rsiHigh: 70,
-        budgetHigh: 375,
-        rsiExtremeHigh: 80,
-        budgetExtremeHigh: 250,
-
-        vaMaxBuyCap: 1500,
-        vaMaxSellCap: 500,
-        vaPeriodGrowth: 500,
+    const [initial] = useState(() => {
+        try { return linkedParams(location.hash); } catch { return null; }
     });
+    const [simulationParams, setSimulationParams] = useState<SimulationParams>(initial ?? defaults);
+    const [snapshot, setSnapshot] = useState<SimulationParams | null>(null);
+    const [portfolio, setPortfolio] = useState<Portfolio[] | null>(null);
     const [results, setResults] = useState<StrategyResult[] | null>(null);
     const [isLoading, setIsLoading] = useState<boolean>(false);
     const [error, setError] = useState<string | null>(null);
 
-    const handleRunSimulation = useCallback(async () => {
+    const latestRun = React.useRef(0);
+    const run = useCallback(async (params: SimulationParams) => {
+        const id = ++latestRun.current;
         setIsLoading(true);
         setError(null);
         setResults(null);
+        setPortfolio(null);
+        setSnapshot(null);
 
         // Basic validation
-        if (new Date(simulationParams.startDate) >= new Date(simulationParams.endDate)) {
+        if (new Date(params.startDate) >= new Date(params.endDate)) {
             setError(t('error.endDateAfterStartDate'));
             setIsLoading(false);
             return;
         }
 
+        try { checkedParams(params); } catch {
+            setError(t('plan.invalid'));
+            setIsLoading(false);
+            return;
+        }
         try {
-            const priceData = await fetchPriceData(simulationParams.selectedAsset);
-            const simulationResults = runSimulation(simulationParams, priceData);
+            if (params.portfolio) {
+                const histories = await portfolioHistory(params);
+                if (id !== latestRun.current) return;
+                const computed = runPortfolioStrategies(params, histories);
+                setSnapshot(params);
+                setPortfolio(computed);
+                return;
+            }
+            const priceData = await priceHistory(params.selectedAsset, params.currency);
+            if (id !== latestRun.current) return;
+            const simulationResults = runSimulation(params, priceData);
+            setSnapshot(params);
             setResults(simulationResults);
         } catch (e) {
+            if (id !== latestRun.current) return;
             if (e instanceof Error) {
-                if (e.message.includes("Not enough data")) {
+                if (e.message.startsWith('Invalid price history')) {
+                    setError(t('error.invalidHistory'));
+                } else if (e.message === 'Missing FX rate') {
+                    setError(t('error.missingFx'));
+                } else if (e.message.includes("Not enough data")) {
                     setError(t('error.notEnoughData'));
                 } else {
                     setError(`${t('error.simulationFailed')}: ${e.message}`);
@@ -74,30 +86,47 @@ const App: React.FC = () => {
                 setError(t('error.unknownError'));
             }
         } finally {
-            setIsLoading(false);
+            if (id === latestRun.current) setIsLoading(false);
         }
-    }, [simulationParams, t]);
+    }, [t]);
+
+    React.useEffect(() => {
+        if (initial) void run(initial);
+        else setError(t('plan.invalid'));
+    }, []);
+
+    React.useEffect(() => {
+        const applyLink = () => {
+            try {
+                const params = linkedParams(location.hash);
+                setSimulationParams(params);
+                void run(params);
+            } catch { setError(t('plan.invalid')); }
+        };
+        window.addEventListener('hashchange', applyLink);
+        return () => window.removeEventListener('hashchange', applyLink);
+    }, [run, t]);
 
     return (
         <div className="min-h-screen bg-background text-foreground antialiased relative">
             <Header />
 
-            <main className="container mx-auto p-4 md:p-8">
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8">
+            <main className="max-w-[1480px] mx-auto p-4 md:p-7">
+                <div className="workspace">
                     {/* Sidebar Form */}
-                    <div className="lg:col-span-5 xl:col-span-4">
-                        <div className="lg:sticky lg:top-24">
+                    <div className="no-print min-w-0">
+                        <div>
                             <InputForm
                                 params={simulationParams}
                                 setParams={setSimulationParams}
-                                onRunSimulation={handleRunSimulation}
+                                onRunSimulation={() => run(simulationParams)}
                                 isLoading={isLoading}
                             />
                         </div>
                     </div>
 
                     {/* Main Content */}
-                    <div className="lg:col-span-7 xl:col-span-8">
+                    <div className="min-w-0">
                         {/* Error Alert */}
                         {error && (
                             <div className="mb-6 p-4 rounded-xl bg-destructive/10 border border-destructive/30 fade-in">
@@ -117,7 +146,12 @@ const App: React.FC = () => {
                             </div>
                         )}
 
-                        <ResultsDashboard results={results} isLoading={isLoading} />
+                        {portfolio && snapshot ? <div key={JSON.stringify(snapshot)}>
+                            {JSON.stringify(simulationParams) !== JSON.stringify(snapshot) &&
+                                <p role="status" className="no-print mb-4 text-sm bg-accent/10 p-3 rounded-lg">{t('plan.changed')}</p>}
+                            <PortfolioDashboard results={portfolio} params={snapshot} />
+                        </div> : <ResultsDashboard results={results} params={snapshot} isLoading={isLoading}
+                            changed={!!snapshot && JSON.stringify(snapshot) !== JSON.stringify(simulationParams)} />}
                     </div>
                 </div>
 

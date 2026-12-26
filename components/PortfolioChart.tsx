@@ -1,14 +1,14 @@
 import React from 'react';
 import { XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, Area, AreaChart } from 'recharts';
 import type { StrategyResult } from '../types';
-import { formatCurrency, formatBtc } from '../utils';
+import { formatCurrency, formatAsset } from '../utils';
 import { useLanguage } from '../i18n/LanguageProvider';
 import { getTranslatedStrategyName } from '../i18n';
 import { CHART_COLORS, CHART_STYLES, formatDateForChart, formatCurrencyAxis } from './chartConfig';
 
 interface PortfolioChartProps {
     data: StrategyResult[];
-    dataKey: 'portfolioValue' | 'btcAccumulated' | 'assetAccumulated' | 'averageCostBasis';
+    dataKey: 'portfolioValue' | 'assetAccumulated' | 'averageCostBasis' | 'cash';
     useLogScale?: boolean;
 }
 
@@ -30,30 +30,25 @@ export const PortfolioChart: React.FC<PortfolioChartProps> = ({ data, dataKey, u
 
     // Combine time series data
     const chartData = translatedData[0].timeSeries.map((_, index) => {
-        const point: { date: string;[key: string]: string | number } = {
+        const point: { date: string;[key: string]: string | number | null } = {
             date: translatedData[0].timeSeries[index].date,
         };
         translatedData.forEach(strategy => {
-            const actualKey = dataKey === 'btcAccumulated' ? 'assetAccumulated' : dataKey;
-            let value = strategy.timeSeries[index][actualKey];
-            // For log scale, replace 0 or negative values with a small positive number
-            if (useLogScale && value <= 0) {
-                value = 0.0001;
-            }
-            point[strategy.strategyName] = value;
+            const value = strategy.timeSeries[index][dataKey];
+            point[strategy.strategyName] = (useLogScale || dataKey === 'averageCostBasis') && value <= 0 ? null : value;
         });
         return point;
     });
 
-    const isCurrency = dataKey === 'portfolioValue' || dataKey === 'averageCostBasis';
+    const isCurrency = dataKey !== 'assetAccumulated';
 
     const yAxisFormatter = isCurrency
-        ? (value: number) => formatCurrencyAxis(value, language)
+        ? (value: number) => formatCurrencyAxis(value,data[0].currency)
         : (value: number) => value.toFixed(4);
 
     const tooltipFormatter = isCurrency
-        ? (value: number) => formatCurrency(value, getLocale())
-        : (value: number) => formatBtc(value);
+        ? (value: number) => formatCurrency(value, getLocale(), data[0].currency)
+        : (value: number) => formatAsset(value, data[0].assetId, getLocale());
 
     const locale = getLocale();
 
@@ -83,7 +78,7 @@ export const PortfolioChart: React.FC<PortfolioChartProps> = ({ data, dataKey, u
                     <YAxis
                         {...CHART_STYLES.yAxis}
                         tickFormatter={yAxisFormatter}
-                        width={55}
+                        width={data[0].currency === 'USD' ? 65 : 90}
                         scale={useLogScale ? 'log' : 'auto'}
                         domain={useLogScale ? ['auto', 'auto'] : [0, 'auto']}
                         allowDataOverflow={useLogScale}
