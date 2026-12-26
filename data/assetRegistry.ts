@@ -7,6 +7,9 @@ export interface AssetDefinition {
     code: string;
     category: 'crypto' | 'equity' | 'bond' | 'commodity' | 'reit' | 'thematic';
     unit: string;
+    quoteCurrency: 'USD' | 'EUR' | 'GBP';
+    sessionsPerYear: 365 | 252;
+    priceBasis: 'adjusted-close';
     hasRsi: boolean;
     description: string;
 }
@@ -14,7 +17,7 @@ export interface AssetDefinition {
 /**
  * Registry of all available assets for DCA simulation
  */
-export const assetRegistry: AssetDefinition[] = [
+const listings: Omit<AssetDefinition, 'sessionsPerYear' | 'priceBasis' | 'quoteCurrency'>[] = [
     // Crypto
     {
         id: 'BTC',
@@ -211,6 +214,13 @@ export const assetRegistry: AssetDefinition[] = [
         description: 'Global high-dividend stocks - ~1500 stocks. TER: 0.29%',
     },
 ];
+
+export const assetRegistry: AssetDefinition[] = listings.map(asset => ({
+    ...asset,
+    quoteCurrency: asset.id === 'EXSA' ? 'EUR' : asset.id === 'VHYL' ? 'GBP' : 'USD',
+    sessionsPerYear: asset.category === 'crypto' ? 365 : 252,
+    priceBasis: 'adjusted-close',
+}));
 
 /**
  * Get asset definition by ID

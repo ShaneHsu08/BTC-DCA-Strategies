@@ -1,107 +1,10 @@
-import type { SimulationParams, PriceDataPoint, StrategyResult, Metrics, TimeSeriesPoint, InvestmentFrequency } from '../types';
+import { basePrice, currencies, isSessionDate } from './currency.ts';
+import { executionRules } from './execution.ts';
+import type { SimulationParams, PriceDataPoint, StrategyResult, TimeSeriesPoint, ExtraStrategy, StrategyName } from '../types';
+import { getAssetById } from '../data/assetRegistry.ts';
+import { calculateMetrics } from './metrics.ts';
 
-const FREQUENCY_CONFIG: Record<InvestmentFrequency, { sampleRate: number; periodsPerYear: number }> = {
-    daily: { sampleRate: 1, periodsPerYear: 365 },
-    weekly: { sampleRate: 1, periodsPerYear: 52 },
-    monthly: { sampleRate: 4, periodsPerYear: 12 },
-};
-
-function samplePriceData(priceData: PriceDataPoint[], frequency: InvestmentFrequency): PriceDataPoint[] {
-    const { sampleRate } = FREQUENCY_CONFIG[frequency];
-    if (sampleRate === 1) return priceData;
-    return priceData.filter((_, index) => index % sampleRate === 0);
-}
-
-function getAnnualizationFactor(frequency: InvestmentFrequency): number {
-    return Math.sqrt(FREQUENCY_CONFIG[frequency].periodsPerYear);
-}
-
-const EMPTY_METRICS: Metrics = {
-    totalUsdInvested: 0,
-    totalAssetAccumulated: 0,
-    finalPortfolioValue: 0,
-    averageCostBasis: 0,
-    roiPercentage: 0,
-    maxDrawdown: 0,
-    sharpeRatio: 0,
-};
-
-function calculateMaxDrawdown(timeSeries: TimeSeriesPoint[]): number {
-    let peakValue = 0;
-    let maxDrawdown = 0;
-
-    for (const point of timeSeries) {
-        peakValue = Math.max(peakValue, point.portfolioValue);
-        if (peakValue > 0) {
-            const drawdown = (peakValue - point.portfolioValue) / peakValue;
-            maxDrawdown = Math.max(maxDrawdown, drawdown);
-        }
-    }
-    return maxDrawdown;
-}
-
-function calculateSharpeRatio(timeSeries: TimeSeriesPoint[], frequency: InvestmentFrequency): number {
-    if (timeSeries.length < 3) return 0;
-
-    const periodReturns = timeSeries.slice(1).map((point, i) => {
-        const prevValue = timeSeries[i].portfolioValue;
-        return prevValue > 0 ? (point.portfolioValue - prevValue) / prevValue : 0;
-    });
-
-    const meanReturn = periodReturns.reduce((sum, r) => sum + r, 0) / periodReturns.length;
-    const variance = periodReturns.reduce((sum, r) => sum + Math.pow(r - meanReturn, 2), 0) / (periodReturns.length - 1);
-    const stdDev = Math.sqrt(variance);
-
-    if (stdDev === 0) return 0;
-    return (meanReturn / stdDev) * getAnnualizationFactor(frequency);
-}
-
-function calculateMetrics(timeSeries: TimeSeriesPoint[], frequency: InvestmentFrequency): Metrics {
-    if (timeSeries.length < 2) return EMPTY_METRICS;
-
-    const lastPoint = timeSeries[timeSeries.length - 1];
-    const { usdInvested: totalUsdInvested, portfolioValue: finalPortfolioValue } = lastPoint;
-
-    const roi = totalUsdInvested > 0
-        ? ((finalPortfolioValue - totalUsdInvested) / totalUsdInvested) * 100
-        : 0;
-
-    return {
-        totalUsdInvested,
-        totalAssetAccumulated: lastPoint.assetAccumulated,
-        finalPortfolioValue,
-        averageCostBasis: lastPoint.averageCostBasis,
-        roiPercentage: roi,
-        maxDrawdown: calculateMaxDrawdown(timeSeries) * 100,
-        sharpeRatio: calculateSharpeRatio(timeSeries, frequency),
-    };
-}
-
-interface SimulationState {
-    assetAccumulated: number;
-    usdInvested: number;
-}
-
-function createTimeSeriesPoint(
-    point: PriceDataPoint,
-    state: SimulationState,
-    periodInvestment: number
-): TimeSeriesPoint {
-    const portfolioValue = state.assetAccumulated * point.close;
-    const averageCostBasis = state.usdInvested > 0 && state.assetAccumulated > 0
-        ? state.usdInvested / state.assetAccumulated
-        : 0;
-
-    return {
-        date: point.date,
-        price: point.close,
-        assetAccumulated: state.assetAccumulated,
-        portfolioValue,
-        averageCostBasis,
-        usdInvested: state.usdInvested,
-        periodInvestment,
-    };
-}
+export const extras: ExtraStrategy[] = ['lumpSum', 'movingAverage', 'drawdownDca', 'buyOnlyVa', 'stepUp'];
 
 function getDynamicInvestment(params: SimulationParams, rsi: number | undefined): number {
     if (typeof rsi !== 'number' || !Number.isFinite(rsi)) {
@@ -115,11 +18,62 @@ function getDynamicInvestment(params: SimulationParams, rsi: number | undefined)
     return params.baseBudget;
 }
 
-function isValidDateString(value: string): boolean {
-    return Number.isFinite(Date.parse(`${value}T00:00:00Z`));
+export const isValidDateString = isSessionDate;
+
+export function validSessions(history: PriceDataPoint[]): PriceDataPoint[] {
+    const data = history.filter(p => isValidDateString(p.date) && Number.isFinite(p.close) && p.close > 0)
+        .sort((a,b) => a.date.localeCompare(b.date));
+    if (data.some((p,i) => i > 0 && p.date === data[i - 1].date)) throw new Error('Duplicate session.');
+    return data;
 }
 
-function validateSimulationParams(params: SimulationParams): void {
+export function validateSimulationParams(params: SimulationParams): void {
+    if (!currencies.includes(params.currency ?? 'USD') ||
+        (params.portfolio !== undefined && typeof params.portfolio !== 'boolean') ||
+        !['none','monthly','quarterly','yearly','threshold','contributions'].includes(params.rebalance ?? 'none') ||
+        !Number.isFinite(params.thresholdPct ?? 5) || (params.thresholdPct ?? 5) <= 0 || (params.thresholdPct ?? 5) > 100) {
+        throw new Error('Invalid portfolio settings.');
+    }
+    if (params.allocations !== undefined || params.portfolio) {
+        const items = params.allocations;
+        if (!Array.isArray(items) || items.length < 2 || items.some(row => !row ||
+            !getAssetById(row.asset) || !Number.isFinite(row.weight) || row.weight <= 0 ||
+            Object.keys(row).some(k => k !== 'weight' && k !== 'asset')) ||
+            new Set(items.map(row => row.asset)).size !== items.length ||
+            Math.abs(items.reduce((sum, row) => sum + row.weight, 0) - 100) > 1e-7) {
+            throw new Error('Invalid allocations.');
+        }
+    }
+    if (!(params.baseBudget > 0)) throw new Error('Investment budget must be positive.');
+    const selected = params.extraStrategies ?? [];
+    const ma = params.maSessions ?? 200;
+    const step = params.drawdownStep ?? 10;
+    const increase = params.annualIncrease ?? 5;
+    if (!Array.isArray(selected) || new Set(selected).size !== selected.length || selected.some(s => !extras.includes(s))
+        || !Number.isInteger(ma) || ma < 2 || ma > 1000
+        || !Number.isFinite(step) || step <= 0 || step > 100
+        || !Number.isFinite(increase) || increase < 0 || increase > 100) {
+        throw new Error('Invalid strategy settings.');
+    }
+    if (!getAssetById(params.selectedAsset) || !['daily','weekly','monthly'].includes(params.frequency)
+        || !['fixed','flexible'].includes(params.fundingMode ?? 'flexible')
+        || !['scheduled','monthly'].includes(params.fundingFrequency ?? 'scheduled')
+        || !['partial','skip'].includes(params.shortfallPolicy ?? 'partial')
+        || [params.allowSales, params.wholeShares, params.linkBudgets].some(v => v !== undefined && typeof v !== 'boolean')) {
+        throw new Error('Invalid plan settings.');
+    }
+    for (const [day, max] of [[params.weekday, 6], [params.monthDay, 31]]) {
+        if (day !== undefined && (!Number.isInteger(day) || day < 0 || day > max)) throw new Error('Invalid schedule day.');
+    }
+    for (const value of [params.initialCash, params.recurringDeposit, params.depositLimit, params.cashRate,
+        params.commissionPct, params.minCommission, params.minOrder, params.spreadPct, params.slippagePct, params.fxFeePct]) {
+        if (value !== undefined && (!Number.isFinite(value) || value < 0)) throw new Error('Invalid funding or cost.');
+    }
+    if ((params.spreadPct ?? 0) / 2 + (params.slippagePct ?? 0) >= 100 ||
+        (params.commissionPct ?? 0) + (params.fxFeePct ?? 0) >= 100 || (params.cashRate ?? 0) > 100) {
+        throw new Error('Invalid percentage.');
+    }
+    if (params.startDate >= params.endDate) throw new Error('Start date must be before end date.');
     const numericFields: Array<[string, number]> = [
         ['baseBudget', params.baseBudget],
         ['budgetExtremeLow', params.budgetExtremeLow],
@@ -154,102 +108,180 @@ function validateSimulationParams(params: SimulationParams): void {
     }
 }
 
-function runStandardDCA(params: SimulationParams, priceData: PriceDataPoint[]): StrategyResult {
-    const state: SimulationState = { assetAccumulated: 0, usdInvested: 0 };
-    const timeSeries: TimeSeriesPoint[] = [];
-
-    for (const point of priceData) {
-        const investment = params.baseBudget;
-        state.usdInvested += investment;
-        state.assetAccumulated += investment / point.close;
-        timeSeries.push(createTimeSeriesPoint(point, state, investment));
+// Generate calendar dates independently of the previous fill. A closed market
+// rolls forward once, without shifting the following week's or month's anchor.
+export function schedule(params: SimulationParams, sessions: { date: string }[]): Set<string> {
+    if (params.frequency === 'daily') return new Set(sessions.map(p => p.date));
+    const start = new Date(params.startDate);
+    const weekly = params.frequency === 'weekly';
+    const day = weekly ? params.weekday ?? start.getUTCDay() : params.monthDay ?? start.getUTCDate();
+    if (!Number.isInteger(day) || day < 0 || day > (weekly ? 6 : 31)) {
+        throw new Error('Invalid schedule day.');
     }
+    const dates = new Set<string>();
+    const end = Date.parse(params.endDate);
+    const firstWeek = start.getTime() + ((day - start.getUTCDay() + 7) % 7) * 86400000;
+    let index = 0;
+    for (let period = 0; index < sessions.length; period++) {
+        let due: Date;
+        if (weekly) {
+            due = new Date(firstWeek + period * 7 * 86400000);
+        } else {
+            due = new Date(start);
+            due.setUTCFullYear(start.getUTCFullYear(), start.getUTCMonth() + period + 1, 0);
+            if (day) due.setUTCDate(Math.min(day, due.getUTCDate()));
+        }
+        if (due < start) continue;
+        if (due.getTime() > end) break;
+        const date = due.toISOString().slice(0, 10);
+        while (index < sessions.length && sessions[index].date < date) index++;
+        // Roll through weekends and holidays, never roll months of missing
+        // history into an extra trade on the first available quote.
+        if (index < sessions.length && Date.parse(sessions[index].date) - due.getTime() <= 7 * 86400000) {
+            dates.add(sessions[index].date);
+        }
+    }
+    return dates;
+}
 
-    return {
-        strategyName: 'standardDca',
-        timeSeries,
-        metrics: calculateMetrics(timeSeries, params.frequency),
+export function strategyNames(params: SimulationParams): StrategyName[] {
+    return ['standardDca', 'dynamicDca', 'valueAveraging', ...(params.extraStrategies ?? [])];
+}
+
+export function marketSignals(prices: PriceDataPoint[], length: number) {
+    let sum = 0;
+    let high = 0;
+    return prices.map(({ close, rsi }, index) => {
+        sum += close;
+        high = Math.max(high, close);
+        if (index >= length) sum -= prices[index - length].close;
+        return { close, rsi: rsi != null && rsi >= 0 && rsi <= 100 ? rsi : undefined, average: index + 1 >= length ? sum / length : null, drop: 100 * (1 - close / high) };
+    });
+}
+
+export type MarketSignal = ReturnType<typeof marketSignals>[number];
+
+// Call once per scheduled session. The caller supplies only the previous
+// completed signal. Each account and window owns a separate target path.
+export function orderPlanner(params: SimulationParams, strategy: StrategyName, dates: Set<string>,
+    targetOrder: (gap: number) => number) {
+    const first = dates.values().next().value!;
+    const budget = params.baseBudget;
+    let target = 0;
+    return (date: string, prior: MarketSignal | undefined, invested: number): number => {
+        switch (strategy) {
+            case 'standardDca': return budget;
+            case 'dynamicDca': return getDynamicInvestment(params, prior?.rsi);
+            case 'lumpSum': return date === first ? budget * dates.size : 0;
+            case 'stepUp': {
+                const year = Number(date.slice(0,4));
+                const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+                const anniversary = first.slice(5) === '02-29' && !leap ? '02-28' : first.slice(5);
+                const years = year - Number(first.slice(0,4)) - Number(date.slice(5) < anniversary);
+                return budget * (1 + (params.annualIncrease ?? 5) / 100) ** years;
+            }
+            case 'movingAverage': {
+                const ratio = prior?.average ? prior.average / prior.close : 1;
+                return budget * Math.max(0.5, Math.min(2,ratio));
+            }
+            case 'drawdownDca': {
+                const levels = Math.floor((prior?.drop ?? 0) / (params.drawdownStep ?? 10) + 1e-10);
+                return budget * (1 + Math.min(4, levels) * 0.5);
+            }
+            case 'valueAveraging':
+            case 'buyOnlyVa': {
+                target += params.vaPeriodGrowth;
+                const value = targetOrder(target - invested);
+                return strategy === 'buyOnlyVa' ? Math.max(0, value) : value;
+            }
+        }
     };
 }
 
-function runDynamicDCA(params: SimulationParams, priceData: PriceDataPoint[]): StrategyResult {
-    const state: SimulationState = { assetAccumulated: 0, usdInvested: 0 };
-    const timeSeries: TimeSeriesPoint[] = [];
-
-    for (const point of priceData) {
-        const investment = getDynamicInvestment(params, point.rsi);
-        state.usdInvested += investment;
-        state.assetAccumulated += investment / point.close;
-        timeSeries.push(createTimeSeriesPoint(point, state, investment));
-    }
-
-    return {
-        strategyName: 'dynamicDca',
-        timeSeries,
-        metrics: calculateMetrics(timeSeries, params.frequency),
-    };
-}
-
-function runValueAveraging(params: SimulationParams, priceData: PriceDataPoint[]): StrategyResult {
-    const state: SimulationState = { assetAccumulated: 0, usdInvested: 0 };
-    const timeSeries: TimeSeriesPoint[] = [];
-    let targetValue = 0;
-
-    for (const point of priceData) {
-        targetValue += params.vaPeriodGrowth;
-        const currentPortfolioValue = state.assetAccumulated * point.close;
-        let investment = targetValue - currentPortfolioValue;
-
-        // Apply caps: limit buying to maxBuyCap, selling to maxSellCap
-        investment = investment > 0
-            ? Math.min(investment, params.vaMaxBuyCap)
-            : Math.max(investment, -params.vaMaxSellCap);
-
-        state.usdInvested += investment;
-        state.assetAccumulated = Math.max(0, state.assetAccumulated + investment / point.close);
-        timeSeries.push(createTimeSeriesPoint(point, state, investment));
-    }
-
-    return {
-        strategyName: 'valueAveraging',
-        timeSeries,
-        metrics: calculateMetrics(timeSeries, params.frequency),
-    };
-}
-
-
-export function runSimulation(params: SimulationParams, allPriceData: PriceDataPoint[]): StrategyResult[] {
+export function runSimulation(params: SimulationParams, history: PriceDataPoint[], only?: StrategyName): StrategyResult[] {
     validateSimulationParams(params);
+    const asset = getAssetById(params.selectedAsset);
+    if (!asset) throw new Error('Unknown asset.');
+    const prices = validSessions(history.filter(p => p.date <= params.endDate));
+    const sessions = prices.filter(p => p.date >= params.startDate);
+    if (sessions.length < 2) throw new Error('Not enough data for the selected date range.');
+    const dates = schedule(params, sessions);
+    if (!dates.size && !params.initialCash && !(params.fundingMode === 'fixed' && params.fundingFrequency === 'monthly')) throw new Error('Not enough data for the selected schedule.');
+    const offset = prices.length - sessions.length;
+    const signals = marketSignals(prices, params.maSessions ?? 200);
+    const days = sessions.map((point, i) => {
+        const {date} = point;
+        const price = basePrice(point, asset.quoteCurrency, params.currency);
+        const signalRsi = signals[offset + i - 1]?.rsi;
+        return { date, price, scheduled: dates.has(date), signalRsi };
+    });
 
-    const startDate = new Date(`${params.startDate}T00:00:00Z`);
-    const endDate = new Date(`${params.endDate}T00:00:00Z`);
+    const fixed = params.fundingMode === 'fixed';
+    const rules = executionRules(params, asset.quoteCurrency !== (params.currency ?? 'USD'), asset.unit === 'shares');
+    const deposits = days.map(({ date, scheduled }, i) => {
+        if (!fixed) return 0;
+        const payday = params.fundingFrequency === 'monthly'
+            ? !i || date.slice(0, 7) !== days[i - 1].date.slice(0, 7) : scheduled;
+        return (i === 0 ? params.initialCash ?? 0 : 0) + (payday ? params.recurringDeposit ?? params.baseBudget : 0);
+    });
 
-    if (startDate >= endDate) {
-        throw new Error('Start date must be before end date.');
+    function simulate(strategyName: StrategyResult['strategyName']): StrategyResult {
+        let units = 0;
+        let cash = 0;
+        let contributions = 0;
+        let averageCost = 0;
+        let openingValue = 0;
+        let realized = 0;
+        const request = orderPlanner(params, strategyName, dates, rules.targetOrder);
+
+        const timeSeries: TimeSeriesPoint[] = days.map(({ date, price, scheduled, signalRsi }, i) => {
+            const elapsed = i ? (Date.parse(date) - Date.parse(days[i - 1].date)) / 86400000 : 0;
+            const interest = cash * Math.expm1(Math.log1p((params.cashRate ?? 0) / 100) * elapsed / 365);
+            const remaining = Math.max(0, (params.depositLimit || Infinity) - contributions);
+            let deposit = Math.min(deposits[i], remaining);
+            cash += deposit + interest;
+            const opening = !fixed && i === 0 ? params.initialCash ?? 0 : 0;
+            const requested = opening + (scheduled ? request(date, signals[offset + i - 1], units * price - openingValue) : 0);
+            const fill = rules.execute(requested, price, fixed ? cash : cash + remaining, units);
+            const debit = fill.periodInvestment + fill.commission + fill.fxFee;
+            if (fill.unitsTraded > 0) {
+                if (!fixed) {
+                    deposit = Math.min(remaining, Math.max(0, debit - cash));
+                    cash += deposit;
+                }
+                const cost = units * averageCost + debit;
+                units += fill.unitsTraded;
+                averageCost = cost / units;
+                if (opening) {
+                    const budget = Math.min(requested, remaining);
+                    openingValue = units * price * Math.min(opening, budget) / budget;
+                }
+            } else if (fill.unitsTraded < 0) {
+                realized += -debit + fill.unitsTraded * averageCost;
+                units += fill.unitsTraded;
+                if (units === 0) averageCost = 0;
+            }
+            contributions += deposit;
+            cash -= debit;
+            if (Math.abs(cash) < Math.max(1e-9, Math.abs(debit) * 1e-14)) cash = 0;
+            if (cash < 0) throw new Error('Insufficient cash for execution.');
+            if (![cash, contributions, units, realized, averageCost, units * price + cash].every(Number.isFinite)) {
+                throw new Error('Amount exceeds the supported range.');
+            }
+
+            return {
+                date, price, scheduled, signalRsi, deposit, cash, requested, interest, ...fill,
+                assetAccumulated: units, averageCostBasis: averageCost, usdInvested: contributions,
+                portfolioValue: units * price + cash,
+                realizedProfit: realized, unrealizedProfit: units * (price - averageCost),
+            };
+        });
+        return {
+            assetId: asset.id, currency: params.currency ?? 'USD', strategyName, timeSeries,
+            metrics: calculateMetrics(timeSeries, asset.sessionsPerYear),
+        };
     }
 
-    const filteredPriceData = allPriceData
-        .filter(point => {
-            if (!isValidDateString(point.date)) return false;
-            if (!Number.isFinite(point.close) || point.close <= 0) return false;
-
-            const pointDate = new Date(`${point.date}T00:00:00Z`);
-            return pointDate >= startDate && pointDate <= endDate;
-        })
-        .map(point => ({
-            ...point,
-            rsi: typeof point.rsi === 'number' && Number.isFinite(point.rsi) ? point.rsi : undefined,
-        }));
-
-    const sampledPriceData = samplePriceData(filteredPriceData, params.frequency);
-
-    if (sampledPriceData.length < 2) {
-        throw new Error("Not enough data for the selected date range. Please select a wider range.");
-    }
-
-    return [
-        runStandardDCA(params, sampledPriceData),
-        runDynamicDCA(params, sampledPriceData),
-        runValueAveraging(params, sampledPriceData),
-    ];
+    if (only) return [simulate(only)];
+    return strategyNames(params).map(simulate);
 }

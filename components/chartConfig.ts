@@ -2,6 +2,11 @@ export const CHART_COLORS = [
     { stroke: '#3b82f6', gradient: ['#3b82f6', '#1d4ed8'] },  // Electric Blue
     { stroke: '#10b981', gradient: ['#10b981', '#059669'] },  // Neon Green
     { stroke: '#f59e0b', gradient: ['#f59e0b', '#d97706'] },  // Bitcoin Orange
+    { stroke: '#a78bfa', gradient: ['#a78bfa', '#7c3aed'] },
+    { stroke: '#f472b6', gradient: ['#f472b6', '#be185d'] },
+    { stroke: '#22d3ee', gradient: ['#22d3ee', '#0891b2'] },
+    { stroke: '#ef675a', gradient: ['#ef675a', '#dc2626'] },
+    { stroke: '#a3cc58', gradient: ['#a3cc58', '#65a30d'] },
 ];
 
 export const CHART_STYLES = {
@@ -59,18 +64,13 @@ export const CHART_STYLES = {
 
 export function formatDateForChart(dateStr: string, locale: string): string {
     const date = new Date(dateStr);
-    return date.toLocaleDateString(locale, { month: 'short', day: 'numeric' });
+    return date.toLocaleDateString(locale, { month: 'short', day: 'numeric', timeZone: 'UTC' });
 }
 
-export function formatCurrencyAxis(value: number, language: string): string {
-    if (language === 'ja') {
-        return `\u00A5${(value / 10000).toFixed(0)}\u4E07`;
-    }
-    if (Math.abs(value) >= 1000000) {
-        return `$${(value / 1000000).toFixed(1)}M`;
-    }
-    if (Math.abs(value) >= 1000) {
-        return `$${(value / 1000).toFixed(0)}k`;
-    }
-    return `$${value.toFixed(0)}`;
+export function formatCurrencyAxis(value: number, currency = 'USD'): string {
+    const prefix = currency === 'USD' ? '$' : currency + ' ';
+    const abs = Math.abs(value);
+    if (abs >= 1000000) return `${prefix}${Number((value / 1000000).toFixed(1))}M`;
+    if (abs >= 1000) return `${prefix}${Number((value / 1000).toFixed(1))}k`;
+    return `${prefix}${Number(value.toFixed(2))}`;
 }
