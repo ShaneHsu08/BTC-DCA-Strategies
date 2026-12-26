@@ -21,8 +21,8 @@ interface Props {
 export function InputForm({ params: p, setParams, onRunSimulation, isLoading }: Props) {
     const { t, getLocale } = useLanguage();
     const ids = p.portfolio ? p.allocations!.map(r => r.asset) : [p.selectedAsset];
-    const invalidAllocation = p.portfolio && (p.allocations!.some(a => !(a.weight > 0)) ||
-        Math.abs(p.allocations!.reduce((s,a) => s + a.weight, 0)-100) > 1e-7);
+    const invalidAllocation = p.portfolio && (p.allocations!.some(a => !Number.isFinite(a.weight) || a.weight <= 0) ||
+        Math.abs(p.allocations!.reduce((s,a) => s + (Number.isFinite(a.weight) ? a.weight : 0), 0)-100) > 1e-7);
 
     const [range, setRange] = React.useState<{ first: string; last: string } | null>(null);
     React.useEffect(() => {
@@ -53,7 +53,7 @@ export function InputForm({ params: p, setParams, onRunSimulation, isLoading }: 
                     if (!Number.isFinite(value)) {
                         patch({ [key]: key === 'recurringDeposit' ? undefined : '' });
                     } else if (key === 'baseBudget') {
-                        setParams(withBudget(p, value));
+                        setParams(prev => withBudget(prev, value));
                     } else {
                         patch({ [key]: value, ...(custom ? { linkBudgets: false } : {}) });
                     }
@@ -64,26 +64,41 @@ export function InputForm({ params: p, setParams, onRunSimulation, isLoading }: 
         return <label className="check">
             <input type="checkbox" name={key} checked={!!p[key]} onChange={e => {
                 const checked = e.target.checked;
-                if (key === 'linkBudgets' && checked) setParams(withBudget({ ...p, linkBudgets: true }, p.baseBudget));
-                else patch({ [key]: checked });
+                if (key === 'linkBudgets' && checked) {
+                    setParams(prev => Number.isFinite(prev.baseBudget) && prev.baseBudget > 0
+                        ? withBudget({ ...prev, linkBudgets: true }, prev.baseBudget)
+                        : { ...prev, linkBudgets: true });
+                } else patch({ [key]: checked });
             }} />{t('plan.' + key)}
         </label>;
     }
+
+    const validThreshold = Number.isFinite(p.thresholdPct) && p.thresholdPct! > 0 && p.thresholdPct! <= 100;
+    const validFx = Number.isFinite(p.fxFeePct) && p.fxFeePct! >= 0 && p.fxFeePct! <= 100;
+    const sanitizeFx = (nextIds: string[], nextCurrency: SimulationParams['currency']) => {
+        const hasForeign = nextIds.some(id => getAssetById(id)?.quoteCurrency !== nextCurrency);
+        return !hasForeign && !validFx ? { fxFeePct: 0 } : {};
+    };
 
     return <section className="editor">
         <div className="flex items-baseline justify-between gap-2">
             <h2 className="font-semibold text-lg">{t('form.title')}</h2>
             <select aria-label={t('portfolio.currency')} className="!w-auto" value={p.currency}
-                onChange={e => patch({ currency:e.target.value as SimulationParams['currency'] })}>
+                onChange={e => {
+                    const currency = e.target.value as SimulationParams['currency'];
+                    patch({ currency, ...sanitizeFx(ids, currency) });
+                }}>
                 {currencies.map(c => <option key={c}>{c}</option>)}
             </select>
         </div>
         <PlanLibrary params={p} load={setParams} />
-        <form onSubmit={e => { e.preventDefault(); onRunSimulation(); }}>
+        <form onInvalidCapture={e => { (e.target as HTMLElement).closest('details')?.setAttribute('open', ''); }}
+            onSubmit={e => { e.preventDefault(); onRunSimulation(); }}>
             <div className="mode-switch">
                 <button type="button" aria-pressed={!p.portfolio} onClick={() => patch({
                     portfolio:false, ...(invalidAllocation ? { allocations: defaults.allocations } : {}),
-                    thresholdPct:p.thresholdPct || 5,
+                    thresholdPct: validThreshold ? p.thresholdPct : 5,
+                    ...sanitizeFx([p.selectedAsset], p.currency),
                 })}>{t('portfolio.single')}</button>
                 <button type="button" aria-pressed={!!p.portfolio} onClick={() => patch({portfolio:true})}>{t('portfolio.title')}</button>
             </div>
@@ -91,7 +106,9 @@ export function InputForm({ params: p, setParams, onRunSimulation, isLoading }: 
             {p.portfolio ? <AllocationEditor params={p} patch={patch} /> : <>
             <label>
                 <span>{t('form.selectAsset')}</span>
-                <select name="selectedAsset" value={p.selectedAsset} onChange={e => patch({ selectedAsset: e.target.value })}>
+                <select name="selectedAsset" value={p.selectedAsset} onChange={e => patch({
+                    selectedAsset: e.target.value, ...sanitizeFx([e.target.value], p.currency),
+                })}>
                     {Object.entries(getAssetsByCategory()).map(([category, listings]) =>
                         <optgroup key={category} label={t('plan.' + category)}>
                             {listings.map(a => <option key={a.id} value={a.id}>{a.code} · {a.name}</option>)}
@@ -166,8 +183,14 @@ export function InputForm({ params: p, setParams, onRunSimulation, isLoading }: 
                     {p.portfolio && <p className="hint">{t('portfolio.signals')}</p>}
                     {extras.map(name => <div key={name}>
                         <label className="check">
-                            <input type="checkbox" checked={selected.includes(name)} onChange={e =>
-                                patch({ extraStrategies: e.target.checked ? [...selected, name] : selected.filter(s => s !== name) })} />
+                            <input type="checkbox" checked={selected.includes(name)} onChange={e => {
+                                const on = e.target.checked;
+                                const reset: Partial<SimulationParams> = {};
+                                if (!on && name === 'movingAverage' && (!Number.isInteger(p.maSessions) || p.maSessions! < 2 || p.maSessions! > 1000)) reset.maSessions = defaults.maSessions;
+                                if (!on && name === 'drawdownDca' && (!Number.isFinite(p.drawdownStep) || p.drawdownStep! <= 0 || p.drawdownStep! > 100)) reset.drawdownStep = defaults.drawdownStep;
+                                if (!on && name === 'stepUp' && (!Number.isFinite(p.annualIncrease) || p.annualIncrease! < 0 || p.annualIncrease! > 100)) reset.annualIncrease = defaults.annualIncrease;
+                                patch({ extraStrategies: on ? [...selected, name] : selected.filter(s => s !== name), ...reset });
+                            }} />
                             {t('strategies.' + name)}
                         </label>
                         {selected.includes(name) && <div className="space-y-2 mt-1">

@@ -9,7 +9,7 @@ export function AllocationEditor({ params, patch }: {
 }) {
     const { t } = useLanguage();
     const items = params.allocations!;
-    const total = items.reduce((s,r) => s+r.weight,0);
+    const total = items.reduce((s,r) => s + (Number.isFinite(r.weight) ? r.weight : 0), 0);
     const available = assetRegistry.filter(a => !items.some(row => row.asset === a.id));
     function equal(rows: Allocation[]) {
         const share = Math.floor(10000 / rows.length);
@@ -28,9 +28,9 @@ export function AllocationEditor({ params, patch }: {
                 {assetRegistry.filter(a => a.id === r.asset || available.includes(a)).map(a =>
                     <option key={a.id} value={a.id}>{a.id} · {a.name}</option>)}
             </select>
-            <input type="number" step="0.01" required min="0.01" max="100" value={r.weight || ''}
+            <input type="number" step="0.01" required min="0.01" max="100" value={Number.isFinite(r.weight) ? r.weight : ''}
                 aria-label={r.asset + ' %'} onChange={e => patch({ allocations:items.map((a,k) =>
-                    k === i ? { ...a, weight:e.target.valueAsNumber || 0 } : a) })} />
+                    k === i ? { ...a, weight:Number.isFinite(e.target.valueAsNumber) ? e.target.valueAsNumber : ('' as unknown as number) } : a) })} />
             <span>%</span>
             <button type="button" disabled={items.length <= 2} aria-label={t('portfolio.remove') + ' ' + r.asset}
                 onClick={() => equal(items.filter(a => a !== r))}>×</button>
@@ -42,14 +42,18 @@ export function AllocationEditor({ params, patch }: {
         </div>
         <p className="hint">{t('portfolio.equalNote')}</p>
         <label><span>{t('portfolio.policy')}</span>
-            <select value={params.rebalance} onChange={e => patch({rebalance:e.target.value as SimulationParams['rebalance']})}>
+            <select value={params.rebalance} onChange={e => {
+                const rebalance = e.target.value as SimulationParams['rebalance'];
+                const validThreshold = Number.isFinite(params.thresholdPct) && params.thresholdPct! > 0 && params.thresholdPct! <= 100;
+                patch({ rebalance, ...(rebalance !== 'threshold' && !validThreshold ? { thresholdPct: 5 } : {}) });
+            }}>
                 {['none','monthly','quarterly','yearly','threshold','contributions'].map(k =>
                     <option key={k} value={k}>{t('portfolio.' + k)}</option>)}
             </select>
         </label>
         {params.rebalance === 'threshold' && <label><span>{t('portfolio.band')}</span>
-            <input type="number" step="any" min="0.01" max="100" required value={params.thresholdPct || ''}
-                onChange={e => patch({ thresholdPct:e.target.valueAsNumber || 0 })} /></label>}
+            <input type="number" step="any" min="0.01" max="100" required value={Number.isFinite(params.thresholdPct) ? params.thresholdPct : ''}
+                onChange={e => patch({ thresholdPct:Number.isFinite(e.target.valueAsNumber) ? e.target.valueAsNumber : ('' as unknown as number) })} /></label>}
         <p className="hint">{t('portfolio.calendar')}</p>
     </div>;
 }

@@ -46,6 +46,7 @@ export function performanceTracker(sessionsPerYear: number) {
     let previous = 0, previousTime = 0, nav = 1, peak = 1, worst = 0;
     let n = 0, mean = 0, m2 = 0;
     let daily = true;
+    let fundedOnce = false;
     return {
         mark(before: number, deposit: number, after: number, date: string) {
             const time = Date.parse(date);
@@ -53,6 +54,7 @@ export function performanceTracker(sessionsPerYear: number) {
             if (![time, before, deposit, funded, after].every(Number.isFinite) ||
                 Math.min(before, deposit, after) < 0) throw new Error('Invalid account valuation.');
             if (funded > 0) {
+                fundedOnce = true;
                 const factor = (previous > 0 ? before / previous : 1) * (after / funded);
                 // Entry fees belong to the first holding interval. A charge at
                 // inception cannot manufacture an extra day of observations.
@@ -69,6 +71,16 @@ export function performanceTracker(sessionsPerYear: number) {
                 if (!Number.isFinite(nav)) throw new Error('Invalid time-weighted return.');
                 peak = Math.max(peak, nav);
                 worst = Math.max(worst, 1 - nav / peak);
+            } else if (previous > 0) {
+                const days = (time - previousTime) / 86400000;
+                if (!isSessionInterval(days,sessionsPerYear)) daily = false;
+                const r = -1;
+                const delta = r - mean;
+                n++;
+                mean += delta / n;
+                m2 += delta * (r - mean);
+                nav = 0;
+                worst = 1;
             }
             previous = after;
             previousTime = time;
@@ -77,7 +89,7 @@ export function performanceTracker(sessionsPerYear: number) {
         stats() {
             const variance = n > 1 ? m2 / (n - 1) : 0;
             const sharpeRatio = daily && variance > 1e-24 ? mean * Math.sqrt(sessionsPerYear / variance) : null;
-            return { twr: previous ? (nav-1)*100 : null, drawdown: previous ? worst*100 : null, sharpeRatio };
+            return { twr: fundedOnce ? (nav-1)*100 : null, drawdown: fundedOnce ? worst*100 : null, sharpeRatio };
         },
     };
 }

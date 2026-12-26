@@ -106,3 +106,35 @@ test('portfolio Sharpe uses marked returns and suppresses annualization over lon
     for (const rows of Object.values(data)) rows[2].date = '2024-03-01';
     assert.equal(runPortfolio({ ...params, endDate:'2024-03-01' },data).metrics.sharpeRatio,null);
 });
+
+test('VA clears stale reservations when released cash meets a sub-tolerance residual gap', async () => {
+    const { study, studyDefaults } = await import('../services/research.ts');
+    const data = { VT: series(250, 1000 - 5e-9, 1000), VTI: series(1000, 1000, 1000) };
+    const p: SimulationParams = { ...params, endDate: dates[2], wholeShares: true };
+    const r = runPortfolio(p, data, 'valueAveraging');
+    near(r.points[1].released, 250);
+    near(r.points[2].earmarked, 0);
+    near(r.points[2].released, 0);
+    const stress = study(p, data, { ...studyDefaults, study: 'stress', cutPct: 100 });
+    if (stress.study !== 'stress') return assert.fail();
+    const va = stress.rows.find(row => row.strategy === 'valueAveraging')!;
+    const funded = runPortfolio({ ...p, fundingMode: 'fixed', recurringDeposit: 0, initialCash: va.extraReserve }, data, 'valueAveraging');
+    assert.equal(funded.metrics.shortfallCount, 0);
+});
+
+test('VA with fees and FX under contributions rebalancing avoids spurious trades on at-target assets', () => {
+    const data = { VT: series(100, 200), EXSA: series(100, 100).map(p => ({ ...p, usdRate: 1 })) };
+    const p: SimulationParams = {
+        ...params, endDate: dates[1], rebalance: 'contributions',
+        allocations: [{ asset: 'VT', weight: 50 }, { asset: 'EXSA', weight: 50 }],
+        vaPeriodGrowth: 500, minCommission: 10, fxFeePct: 10,
+    };
+    const r = runPortfolio(p, data, 'valueAveraging');
+    const day1Orders = r.orders.filter(o => o.date === dates[1]);
+    assert.equal(day1Orders.length, 1);
+    assert.equal(day1Orders[0].asset, 'EXSA');
+    near(r.points[1].requested, 285);
+    near(r.points[1].amounts[0], 500);
+    near(r.points[1].amounts[1], 500);
+    near(r.points[1].amounts[0] + r.points[1].amounts[1], 1000);
+});

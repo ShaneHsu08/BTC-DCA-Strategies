@@ -17,7 +17,7 @@ export function reportData(results: StrategyResult[], params: SimulationParams) 
     const settings = [
         ['Parameter', 'Value'], ['Version', '3.1.0'], ['First valuation', series[0].date],
         ['Last valuation', series.at(-1)!.date], ['Currency', currency],
-        ...Object.entries(params).filter(([k,v]) => v !== undefined && k !== 'allocations').map(([k,v]) => [k, Array.isArray(v) ? v.join(', ') : v]),
+        ...Object.entries(params).filter(([k,v]) => v !== undefined && k !== 'allocations' && k !== 'currency').map(([k,v]) => [k, Array.isArray(v) ? v.join(', ') : v]),
     ];
     const ledger = [
         ['Asset','Strategy','Date','Status','Scheduled','Prior RSI','Close USD','Request USD',

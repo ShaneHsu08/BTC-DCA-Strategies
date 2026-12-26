@@ -124,7 +124,7 @@ BTCStrategies/
 ## Quick Start
 
 ### Prerequisites
-- Node.js 18+
+- Node.js 22.18+ (required for `npm test`; Node.js 18+ for build/dev)
 - Python 3.10+
 - Rust with edition 2024 support (for API server)
 

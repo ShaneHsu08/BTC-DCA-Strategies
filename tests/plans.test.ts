@@ -24,6 +24,7 @@ test('local plans survive a round trip, deletion and unavailable storage', () =>
     assert.deepEqual(readPlans(storage), plans);
     writePlans(storage, plans.slice(1));
     assert.deepEqual(readPlans(storage), plans.slice(1));
+    assert.throws(() => writePlans(storage, [{ name: '   ', params }]), /Invalid plan name/);
     assert.throws(() => readPlans({ getItem: () => '{' }));
     assert.throws(() => writePlans({ setItem: () => { throw new Error('Quota'); } }, plans));
 });

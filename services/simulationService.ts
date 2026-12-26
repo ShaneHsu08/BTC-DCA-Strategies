@@ -207,11 +207,21 @@ export function runSimulation(params: SimulationParams, history: PriceDataPoint[
     if (sessions.length < 2) throw new Error('Not enough data for the selected date range.');
     const dates = schedule(params, sessions);
     if (!dates.size && !params.initialCash && !(params.fundingMode === 'fixed' && params.fundingFrequency === 'monthly')) throw new Error('Not enough data for the selected schedule.');
-    const offset = prices.length - sessions.length;
-    const signals = marketSignals(prices, params.maSessions ?? 200);
+    const converted: PriceDataPoint[] = [];
+    for (const point of prices) {
+        try {
+            converted.push({ ...point, close: basePrice(point, asset.quoteCurrency, params.currency) });
+        } catch (e) {
+            // Restart warm-up after a missing pre-window FX rate, matching portfolioSessions.
+            if (point.date >= params.startDate || !(e instanceof Error) || e.message !== 'Missing FX rate') throw e;
+            converted.length = 0;
+        }
+    }
+    const offset = converted.length - sessions.length;
+    const signals = marketSignals(converted, params.maSessions ?? 200);
     const days = sessions.map((point, i) => {
-        const {date} = point;
-        const price = basePrice(point, asset.quoteCurrency, params.currency);
+        const { date } = point;
+        const price = converted[offset + i].close;
         const signalRsi = signals[offset + i - 1]?.rsi;
         return { date, price, scheduled: dates.has(date), signalRsi };
     });

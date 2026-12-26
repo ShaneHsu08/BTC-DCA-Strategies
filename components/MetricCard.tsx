@@ -48,7 +48,7 @@ export const MetricCard: React.FC<MetricCardProps> = ({ title, value, descriptio
             <CardContent className="pt-1">
                 {/* Main value */}
                 <div
-                    className={`text-xl font-bold tracking-tight metric-value break-words ${hasPercentage && isPositive
+                    className={`text-2xl md:text-2xl font-bold tracking-tight metric-value break-words ${hasPercentage && isPositive
                         ? 'text-green-500'
                         : 'text-foreground'
                         }`}
@@ -57,14 +57,14 @@ export const MetricCard: React.FC<MetricCardProps> = ({ title, value, descriptio
                 </div>
 
                 {/* Strategy name badge */}
-                {description && <div className="flex items-center gap-2 pt-3">
+                <div className="flex items-center gap-2 pt-3">
                     <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-accent/10 border border-accent/20">
                         <TrophyIcon />
-                        <span className="text-xs font-medium text-accent/90 break-words">
+                        <span className="text-xs font-medium text-accent/90 truncate max-w-[120px]">
                             {description}
                         </span>
                     </div>
-                </div>}
+                </div>
             </CardContent>
         </Card>
     );

@@ -58,6 +58,7 @@ export function PlanLibrary({ params, load }: Props) {
             </div>)}
             <div className="flex flex-wrap gap-2">
                 <button type="button" className="action" onClick={() => { load(defaults); setLink(''); setName(''); setMessage('loaded'); }}>{t('plan.reset')}</button>
+                {!plans && <button type="button" className="action" onClick={() => update([])}>{t('plan.delete')}</button>}
                 <button type="button" className="action" onClick={() => {
                     try { setLink(planLink(location.href, params)); setMessage('shareNote'); }
                     catch { setMessage('invalid'); setLink(''); }

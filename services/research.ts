@@ -100,12 +100,33 @@ function rolling(params: SimulationParams, {data,run}: ReturnType<typeof source>
     const periods: {startDate: string; endDate: string}[] = [];
     const assets = params.portfolio ? params.allocations!.map(a => a.asset) : [params.selectedAsset];
     const exchangeCalendar = assets.some(id => getAssetById(id)?.category !== 'crypto');
-    // A requested ETF window can begin on the weekend before the first quote,
-    // or end on the weekend after the final Friday close.
+    // Universal Western exchange holidays (New Year's, Good Friday, Christmas)
+    // so rolling windows anchored on holidays are not dropped before session checks.
+    function isExchangeClosure(day: Date) {
+        const wd = day.getUTCDay();
+        if (wd === 0 || wd === 6) return true;
+        const y = day.getUTCFullYear(), m = day.getUTCMonth() + 1, d = day.getUTCDate();
+        // New Year's Day (Jan 1) and Monday observed (Jan 2 when Jan 1 is Sunday)
+        if (m === 1 && (d === 1 || (d === 2 && wd === 1))) return true;
+        // Christmas Day (Dec 25) and observed (Dec 26 when Sunday, Dec 24 when Saturday)
+        if (m === 12 && (d === 25 || (d === 26 && wd === 1) || (d === 24 && wd === 5))) return true;
+        // Good Friday (2 days before Gregorian Easter Sunday)
+        const a = y % 19, b = Math.floor(y / 100), c = y % 100;
+        const e = Math.floor(b / 4), f = b % 4, g = Math.floor((b + 8) / 25);
+        const h = Math.floor((b - g + 1) / 3), i = (19 * a + b - e - h + 15) % 30;
+        const k = Math.floor(c / 4), l = c % 4, q = (32 + 2 * f + 2 * k - i - l) % 7;
+        const n = Math.floor((a + 11 * i + 22 * q) / 451);
+        const easterMonth = Math.floor((i + q - 7 * n + 114) / 31);
+        const easterDay = ((i + q - 7 * n + 114) % 31) + 1;
+        const goodFriday = new Date(Date.UTC(y, easterMonth - 1, easterDay - 2));
+        return m === goodFriday.getUTCMonth() + 1 && d === goodFriday.getUTCDate();
+    }
+    // A requested ETF window can begin on a weekend/holiday before the first quote,
+    // or end on a weekend/holiday after the final close.
     function boundary(date: string, direction: -1 | 1) {
         const day = new Date(date);
         if (exchangeCalendar) {
-            while ([0,6].includes(day.getUTCDay())) day.setUTCDate(day.getUTCDate() + direction);
+            while (isExchangeClosure(day)) day.setUTCDate(day.getUTCDate() + direction);
         }
         return iso(day);
     }
@@ -187,12 +208,14 @@ export function pressure(actual: Run, desired: Run, cashRate: number, baseBudget
         balance += p.deposit * discount + (full.earmarked ?? 0) * (previousDiscount - discount);
         previousDiscount = discount;
         // Skip policy compares cash to the full requested amount before lot rounding.
+        if (debit > 0 || ((full.released ?? 0) > 0 && full.requested > 0)) {
+            peakRequest = Math.max(peakRequest, full.requested);
+        }
         if (debit > 0) {
             // VA releases the old unfilled budget before submitting the
             // revised request. Only the difference requires new funding.
             const demand = full.requested - (full.released ?? 0);
             reserve = Math.max(reserve, demand * discount - balance);
-            peakRequest = Math.max(peakRequest, full.requested);
             const month = p.date.slice(0, 7);
             months.set(month, (months.get(month) ?? 0) + debit);
         }

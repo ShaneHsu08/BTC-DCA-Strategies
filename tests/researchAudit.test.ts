@@ -148,3 +148,42 @@ test('reserve discounts interest on retained lot budgets and deducts released VA
         assert.equal(gaps(row.extraReserve - 1), 1);
     }
 });
+
+test('ETF rolling windows allow universal weekday holidays without accepting missing trading days', () => {
+    const observed2023 = days('2023-01-01', 365).filter(p => {
+        const wd = new Date(p.date).getUTCDay();
+        return wd > 0 && wd < 6 && p.date !== '2023-01-02';
+    });
+    const p2023 = { ...weekly, selectedAsset: 'VT' };
+    const r2023 = study(p2023, observed2023, rolling);
+    if (r2023.study !== 'rolling') return assert.fail();
+    assert.equal(r2023.count, 1);
+    assert.equal(r2023.windows[0].first, '2023-01-03');
+    assert.equal(r2023.windows[0].last, '2023-12-29');
+
+    // Window ending on Good Friday 2024-03-29 (last trading day Thursday 2024-03-28)
+    const goodFriday = days('2023-03-30', 366).filter(p => {
+        const wd = new Date(p.date).getUTCDay();
+        return wd > 0 && wd < 6 && p.date !== '2024-03-29';
+    });
+    const p2024 = { ...weekly, selectedAsset: 'VT', startDate: '2023-03-30', endDate: '2024-03-29' };
+    const r2024 = study(p2024, goodFriday, rolling);
+    if (r2024.study !== 'rolling') return assert.fail();
+    assert.equal(r2024.count, 1);
+    assert.equal(r2024.windows[0].last, '2024-03-28');
+});
+
+test('stress peakRequest still captures VA orders funded by released reservations', () => {
+    const bars = ['2024-01-01', '2024-01-02', '2024-01-03'].map((date, i) => ({ date, close: [1000, 1000, 500][i] }));
+    const history = { VT: bars, VTI: bars };
+    const p = {
+        ...weekly, portfolio: true, frequency: 'daily' as const, rebalance: 'none' as const,
+        startDate: bars[0].date, endDate: bars[2].date, wholeShares: true,
+        vaPeriodGrowth: 500, vaMaxBuyCap: 2000,
+        allocations: [{ asset: 'VT', weight: 50 }, { asset: 'VTI', weight: 50 }],
+    };
+    const out = study(p, history, { ...stress, cutPct: 100 });
+    if (out.study !== 'stress') return assert.fail();
+    const va = out.rows.find(r => r.strategy === 'valueAveraging')!;
+    assert.ok(va.peakRequest >= 1000);
+});

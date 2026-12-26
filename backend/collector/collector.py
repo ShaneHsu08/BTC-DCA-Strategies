@@ -14,7 +14,7 @@ import csv
 import io
 import math
 import sqlite3
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from urllib.request import urlopen
 from zipfile import ZipFile
@@ -110,10 +110,20 @@ def store_rates(conn: sqlite3.Connection, archive: bytes) -> None:
                 continue
             seen.add(day)
             usd = float(row["USD"])
-            quotes = [float(row[c]) for c in ("GBP", "CNY", "HKD", "JPY")]
-            if not all(math.isfinite(x) and x > 0 for x in (usd, *quotes)):
+            gbp = float(row["GBP"])
+            if not (math.isfinite(usd) and usd > 0 and math.isfinite(gbp) and gbp > 0):
                 raise ValueError("Invalid ECB rate")
-            rates.append((day, usd, *(usd / x for x in quotes)))
+            optional = []
+            for currency in ("CNY", "HKD", "JPY"):
+                raw = (row.get(currency) or "").strip()
+                if not raw or raw.upper() == "N/A":
+                    optional.append(None)
+                else:
+                    quote = float(raw)
+                    if not (math.isfinite(quote) and quote > 0):
+                        raise ValueError("Invalid ECB rate")
+                    optional.append(usd / quote)
+            rates.append((day, usd, usd / gbp, *optional))
     if not rates:
         raise ValueError("Missing ECB rates")
     with conn:
@@ -224,8 +234,8 @@ def fetch_and_store(
             # Upserting an incomplete series would silently combine prices
             # from two adjustment bases and create artificial returns.
             stored = conn.execute(
-                "SELECT date FROM price_data WHERE symbol=? AND date>=? AND date<?",
-                (asset_id, HISTORY_START, end),
+                "SELECT date FROM price_data WHERE symbol=?",
+                (asset_id,),
             )
             if any(day not in batch for (day,) in stored):
                 raise ValueError(f"Incomplete adjusted history for {asset_id}")
@@ -253,21 +263,28 @@ def main():
 
     total_rows = 0
     failed = []
+    fx_ok = True
     try:
         with urlopen(ECB_HISTORY, timeout=30) as response:
             store_rates(conn, response.read())
     except Exception as e:
+        fx_ok = False
         failed.append("ECB")
         print(f"Error refreshing ECB rates: {e}")
 
-    for asset_id, yahoo_symbol in ASSET_SYMBOLS.items():
-        last = None if args.full else get_last_date(conn, asset_id)
-        try:
-            count = fetch_and_store(conn, asset_id, yahoo_symbol, last or HISTORY_START)
-            total_rows += count
-        except Exception as e:
-            failed.append(asset_id)
-            print(f"  Error fetching {asset_id}: {e}")
+    latest_fx = conn.execute("SELECT MAX(date) FROM usd_rates").fetchone()[0]
+    fx_cutoff = (datetime.now(timezone.utc).date() - timedelta(days=7)).isoformat()
+    if not fx_ok and (not latest_fx or latest_fx < fx_cutoff):
+        print("Skipping price updates because FX history is missing or stale (>7 days).")
+    else:
+        for asset_id, yahoo_symbol in ASSET_SYMBOLS.items():
+            last = None if args.full else get_last_date(conn, asset_id)
+            try:
+                count = fetch_and_store(conn, asset_id, yahoo_symbol, last or HISTORY_START)
+                total_rows += count
+            except Exception as e:
+                failed.append(asset_id)
+                print(f"  Error fetching {asset_id}: {e}")
 
     conn.close()
     print(f"Done! Total records processed: {total_rows}")

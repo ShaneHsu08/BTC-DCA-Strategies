@@ -69,7 +69,10 @@ export function readPlans(storage: Pick<Storage, 'getItem'>): Plan[] {
 }
 
 export function writePlans(storage: Pick<Storage, 'setItem'>, plans: Plan[]) {
-    plans.forEach(p => checkedParams(p.params));
+    plans.forEach(p => {
+        if (!p || typeof p.name !== 'string' || !p.name.trim()) throw new Error('Invalid plan name');
+        checkedParams(p.params);
+    });
     storage.setItem(planKey, JSON.stringify(plans));
 }
 

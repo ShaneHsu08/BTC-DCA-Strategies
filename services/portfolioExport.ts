@@ -9,7 +9,7 @@ export function portfolioReport(result: Portfolio, params: SimulationParams,
     const keys = Object.keys(metrics) as (keyof typeof metrics)[];
     const summary = [
         ['Metric (' + currency + ', percentages in points)', params.rebalance, 'Same strategy without rebalancing'],
-        ...keys.map(k => [k,metrics[k],benchmark.metrics[k]]),
+        ...keys.map(k => [k.replace('Usd', currency),metrics[k],benchmark.metrics[k]]),
     ];
     const settings = [
         ['Parameter','Value'], ['Version','3.1.0'],['Strategy',result.strategyName], ['Currency', currency],
@@ -43,7 +43,7 @@ export function portfolioReport(result: Portfolio, params: SimulationParams,
     ];
     const correlation = [['Asset', ...ids], ...ids.map((id,i) => [id,...(risk?.correlation[i] ?? ids.map(() => null))])];
     const comparison = [
-        ['Strategy','Currency',...keys],
+        ['Strategy','Currency',...keys.map(k => k.replace('Usd', currency))],
         ...results.map(r => [r.strategyName,currency,...keys.map(k => r.metrics[k])]),
     ];
     return { summary, settings, allocation, daily, ledger, correlation, comparison };

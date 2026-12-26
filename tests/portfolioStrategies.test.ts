@@ -224,3 +224,24 @@ test('monthly paydays can precede orders, and no-sale allocation applies to both
 test('short windows without a scheduled order reject the run instead of reporting a profit',()=>{
     assert.throws(()=>runPortfolio({...params,frequency:'monthly',monthDay:22},history(5)),/Not enough data/);
 });
+
+test('multi-currency movingAverage and drawdownDca match between single-asset and portfolio modes', () => {
+    const data = history(5, () => 100, () => 100);
+    for (const rows of Object.values(data)) {
+        rows.forEach((r, i) => {
+            r.usdPerBase = i === 0 ? 0.01 : 0.01 / 0.7;
+            r.rateCurrency = 'JPY';
+        });
+    }
+    const p: SimulationParams = {
+        ...params, currency: 'JPY', startDate: date(0), endDate: date(4),
+        maSessions: 2, drawdownStep: 10, extraStrategies: ['movingAverage', 'drawdownDca'],
+    };
+    const single = runSimulation({ ...p, portfolio: false }, data.BTC);
+    const combo = runPortfolioStrategies(p, data);
+    for (const name of ['movingAverage', 'drawdownDca'] as const) {
+        const s = single.find(r => r.strategyName === name)!;
+        const c = combo.find(r => r.strategyName === name)!;
+        s.timeSeries.forEach((pt, i) => near(pt.requested, c.points[i].requested));
+    }
+});

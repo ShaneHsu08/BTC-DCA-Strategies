@@ -68,9 +68,10 @@ export function formatDateForChart(dateStr: string, locale: string): string {
 }
 
 export function formatCurrencyAxis(value: number, currency = 'USD'): string {
+    const sign = value < 0 ? '-' : '';
     const prefix = currency === 'USD' ? '$' : currency + ' ';
     const abs = Math.abs(value);
-    if (abs >= 1000000) return `${prefix}${Number((value / 1000000).toFixed(1))}M`;
-    if (abs >= 1000) return `${prefix}${Number((value / 1000).toFixed(1))}k`;
-    return `${prefix}${Number(value.toFixed(2))}`;
+    if (abs >= 1000000) return `${sign}${prefix}${Number((abs / 1000000).toFixed(1))}M`;
+    if (abs >= 1000) return `${sign}${prefix}${Number((abs / 1000).toFixed(1))}k`;
+    return `${sign}${prefix}${Number(abs.toFixed(2))}`;
 }

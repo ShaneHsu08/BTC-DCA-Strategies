@@ -82,7 +82,7 @@ export async function priceHistory(id: string, currency: Currency = 'USD'): Prom
     const prices = await rawHistory(symbol);
     const quote = getAssetById(symbol)?.quoteCurrency;
     if (currency === 'USD' || quote === currency) return prices;
-    rates ??= fetch('/api/rates').then(async response => {
+    rates ??= fetch('/api/rates', { headers: { Accept: 'application/json' } }).then(async response => {
         if (!response.ok) throw new Error('Missing FX rate');
         const rows = await response.json();
         if (!Array.isArray(rows) || !rows.length || !rows.every((r,i) => isSessionDate(r?.date) &&

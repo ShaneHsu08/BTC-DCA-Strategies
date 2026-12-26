@@ -40,19 +40,24 @@ const App: React.FC = () => {
         const id = ++latestRun.current;
         setIsLoading(true);
         setError(null);
-        setResults(null);
-        setPortfolio(null);
-        setSnapshot(null);
+        if (!params.portfolio) setPortfolio(null);
+        else setResults(null);
 
         // Basic validation
         if (new Date(params.startDate) >= new Date(params.endDate)) {
             setError(t('error.endDateAfterStartDate'));
+            setResults(null);
+            setPortfolio(null);
+            setSnapshot(null);
             setIsLoading(false);
             return;
         }
 
         try { checkedParams(params); } catch {
             setError(t('plan.invalid'));
+            setResults(null);
+            setPortfolio(null);
+            setSnapshot(null);
             setIsLoading(false);
             return;
         }
@@ -72,6 +77,9 @@ const App: React.FC = () => {
             setResults(simulationResults);
         } catch (e) {
             if (id !== latestRun.current) return;
+            setResults(null);
+            setPortfolio(null);
+            setSnapshot(null);
             if (e instanceof Error) {
                 if (e.message.startsWith('Invalid price history')) {
                     setError(t('error.invalidHistory'));
@@ -101,7 +109,14 @@ const App: React.FC = () => {
                 const params = linkedParams(location.hash);
                 setSimulationParams(params);
                 void run(params);
-            } catch { setError(t('plan.invalid')); }
+            } catch {
+                latestRun.current++;
+                setIsLoading(false);
+                setResults(null);
+                setPortfolio(null);
+                setSnapshot(null);
+                setError(t('plan.invalid'));
+            }
         };
         window.addEventListener('hashchange', applyLink);
         return () => window.removeEventListener('hashchange', applyLink);
@@ -146,10 +161,10 @@ const App: React.FC = () => {
                             </div>
                         )}
 
-                        {portfolio && snapshot ? <div key={JSON.stringify(snapshot)}>
+                        {portfolio && snapshot ? <div>
                             {JSON.stringify(simulationParams) !== JSON.stringify(snapshot) &&
                                 <p role="status" className="no-print mb-4 text-sm bg-accent/10 p-3 rounded-lg">{t('plan.changed')}</p>}
-                            <PortfolioDashboard results={portfolio} params={snapshot} />
+                            <PortfolioDashboard results={portfolio} params={snapshot} isLoading={isLoading} />
                         </div> : <ResultsDashboard results={results} params={snapshot} isLoading={isLoading}
                             changed={!!snapshot && JSON.stringify(snapshot) !== JSON.stringify(simulationParams)} />}
                     </div>

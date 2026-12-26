@@ -89,6 +89,7 @@ export function replay(params: SimulationParams, sessions: PortfolioSession[], r
         throw new Error('Not enough data for the selected schedule.');
     }
     const impact = ((params.spreadPct ?? 0) / 2 + (params.slippagePct ?? 0)) / 100;
+    const hasCosts = !!(params.commissionPct || params.minCommission || params.fxFeePct || impact);
     const va = strategyName === 'valueAveraging' || strategyName === 'buyOnlyVa';
     let openingValue = 0;
     // Allocate the available cash to the requested marked proportions.
@@ -108,11 +109,40 @@ export function replay(params: SimulationParams, sessions: PortfolioSession[], r
         }
         return costs(high);
     }
+    // Estimate net marked capital added by cashAmount across positive rebalance
+    // gaps, so transaction fees do not inflate target weights into spurious buys.
+    function netAdded(cashAmount: number, values: number[], invested: number, out: number) {
+        if (cashAmount <= 0 || !hasCosts) return cashAmount;
+        const costOf = (m: number) => {
+            const t = Math.max(0, invested + m - out);
+            const pos = values.map((v,k) => { const g = t * weights[k] - v; return g > 1e-8 ? g : 0; });
+            const totalPos = sum(pos);
+            const parts = totalPos > 0 ? pos.map(g => m * g / totalPos) : weights.map(w => m * w);
+            return sum(rules.map((r,k) => r.buyCost(parts[k])));
+        };
+        let low = 0, high = cashAmount;
+        for (let j = 0; j < 48; j++) {
+            const mid = (low + high) / 2;
+            if (costOf(mid) <= cashAmount) low = mid;
+            else high = mid;
+        }
+        return low;
+    }
+    let stepValues: number[] = [];
+    let stepDirect = false;
     const request = orderPlanner(params, strategyName, due, gap => {
         if (gap < 0) return noSales ? 0 : Math.max(-params.vaMaxSellCap, gap * (1 - impact));
         if (gap < 1e-9) return 0;
+        let portions = weights;
+        const invested = sum(stepValues);
+        if (stepDirect && invested > 0) {
+            const target = invested + gap;
+            const positive = stepValues.map((v,k) => { const g = target * weights[k] - v; return g > 1e-8 ? g : 0; });
+            const totalPos = sum(positive);
+            if (totalPos > 0) portions = positive.map(g => g / totalPos);
+        }
         // Apply the VA cap exactly once, across all listings.
-        return Math.min(params.vaMaxBuyCap, sum(rules.map((r,k) => r.buyCost(gap * weights[k]))));
+        return Math.min(params.vaMaxBuyCap, sum(rules.map((r,k) => r.buyCost(gap * portions[k]))));
     });
     let tradeCount = 0, shortfallCount = 0, shortfallUsd = 0;
     const holdings = items.map(() => ({ units: 0, averageCost: 0, realized: 0, fees: 0 }));
@@ -137,6 +167,13 @@ export function replay(params: SimulationParams, sessions: PortfolioSession[], r
         const opening = i === 0 ? params.initialCash ?? 0 : 0;
         const payday = params.fundingFrequency === 'monthly'
             ? !previous || date.slice(0,7) !== previous.date.slice(0,7) : scheduled;
+        // Measure price drift on invested capital before any new money is allocated.
+        const drift = invested ? Math.max(...values.map((v,k) => Math.abs(v / invested - weights[k]))) : 0;
+        const calendar = rule === 'monthly' || rule === 'quarterly' || rule === 'yearly';
+        const trigger = drift > 1e-10 && (calendar ? period(date,rule) !== period(previous.date,rule)
+            : rule === 'threshold' && drift * 100 + 1e-9 >= (params.thresholdPct ?? 5));
+        stepValues = values;
+        stepDirect = trigger || (rule === 'contributions' && drift > 1e-10);
         const requested = scheduled ? request(date, sessions[i].prior, invested - openingValue) : 0;
         const earmarked = Math.min(cash, sum(reserved));
         // VA sizes a fresh total gap each time. Unfilled prior allocations
@@ -158,11 +195,6 @@ export function replay(params: SimulationParams, sessions: PortfolioSession[], r
         cash += deposit;
         deposits += deposit;
         const budget = skipped ? 0 : Math.min(wanted,available + deposit);
-        // Measure price drift on invested capital before any new money is allocated.
-        const drift = invested ? Math.max(...values.map((v,k) => Math.abs(v / invested - weights[k]))) : 0;
-        const calendar = rule === 'monthly' || rule === 'quarterly' || rule === 'yearly';
-        const trigger = drift > 1e-10 && (calendar ? period(date,rule) !== period(previous.date,rule)
-            : rule === 'threshold' && drift * 100 + 1e-9 >= (params.thresholdPct ?? 5));
         const directed = rule === 'contributions' && budget > 0 && invested > 0 && drift > 1e-10;
         const reason = trigger ? 'rebalance' : requested < 0 ? 'vaSale' :
             rule === 'contributions' ? 'contributions' : 'deposit';
@@ -198,7 +230,9 @@ export function replay(params: SimulationParams, sessions: PortfolioSession[], r
         // Net simultaneous VA reductions and rebalancing before executing orders.
         const withdrawal = Math.max(0, -requested);
         const movable = budget + (earmarked - released);
-        const target = Math.max(0, invested + movable - withdrawal / (1 - impact));
+        const out = withdrawal / (1 - impact);
+        const netMovable = trigger || directed ? netAdded(movable, values, invested, out) : movable;
+        const target = Math.max(0, invested + netMovable - out);
         const gaps = values.map((value,k) => target * weights[k] - value);
         const cashBeforeSales = cash;
         let grossSold = 0;
@@ -216,13 +250,13 @@ export function replay(params: SimulationParams, sessions: PortfolioSession[], r
         const proceeds = cash - cashBeforeSales;
         const retained = withdrawal && grossSold ? proceeds * Math.min(1, withdrawal/grossSold) : 0;
         const pool = Math.min(cash, movable + (trigger ? proceeds - retained : 0));
-        if (released && !budget) reserved.fill(0);
+        if (released) reserved.fill(0);
         if ((trigger || budget > 0) && pool > 1e-8) {
-            const carried = Math.min(movable, earmarked);
+            const carried = Math.min(movable, earmarked - released);
             const fresh = movable - carried;
             let requests: number[];
             if (trigger || directed) {
-                const positive = gaps.map(g => Math.max(0,g));
+                const positive = gaps.map(g => g > 1e-8 ? g : 0);
                 requests = va ? costShares(positive, pool) : positive;
             } else {
                 const costs = va ? costShares(weights, fresh) : weights;

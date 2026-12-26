@@ -139,15 +139,31 @@ class CollectorTests(unittest.TestCase):
     def test_ecb_cross_rates(self):
         data = io.BytesIO()
         with ZipFile(data, "w") as archive:
-            archive.writestr("eurofxref-hist.csv", "Date,USD,GBP,CNY,HKD,JPY,\n2024-02-01,1.2,0.8,8,9,150,\n")
+            archive.writestr(
+                "eurofxref-hist.csv",
+                "Date,USD,GBP,CNY,HKD,JPY,\n"
+                "2024-02-01,1.2,0.8,8,9,150,\n"
+                "2024-02-02,1.2,0.8,N/A,,150,\n",
+            )
         store_rates(self.db, data.getvalue())
-        eur, gbp = self.db.execute("SELECT eur,gbp FROM usd_rates").fetchone()
+        rows = self.db.execute("SELECT date,eur,gbp,cny,hkd,jpy FROM usd_rates ORDER BY date").fetchall()
+        self.assertEqual(len(rows), 2)
+        _, eur, gbp, cny, hkd, jpy = rows[0]
         self.assertAlmostEqual(eur, 1.2)
         self.assertAlmostEqual(gbp, 1.5)
-        cny, hkd, jpy = self.db.execute("SELECT cny,hkd,jpy FROM usd_rates").fetchone()
         self.assertAlmostEqual(cny, 0.15)
         self.assertAlmostEqual(hkd, 1.2 / 9)
         self.assertAlmostEqual(jpy, 0.008)
+        self.assertEqual(rows[1][3:5], (None, None))
+        self.assertAlmostEqual(rows[1][5], 0.008)
+
+    def test_ecb_rejects_missing_required_currency_or_bad_optional(self):
+        for bad_row in ("2024-02-01,1.2,N/A,8,9,150", "2024-02-01,1.2,0.8,-1,9,150"):
+            data = io.BytesIO()
+            with ZipFile(data, "w") as archive:
+                archive.writestr("eurofxref-hist.csv", f"Date,USD,GBP,CNY,HKD,JPY\n{bad_row}\n")
+            with self.assertRaises(ValueError):
+                store_rates(self.db, data.getvalue())
 
     def test_legacy_rate_migration_is_idempotent(self):
         self.db.execute("DROP TABLE usd_rates")

@@ -236,3 +236,12 @@ test('all eight strategies reconcile independently from signed fills and dated e
         }
     }
 });
+
+test('performanceTracker reports -100% TWR and 100% drawdown on total wipeout', () => {
+    const tracker = performanceTracker(365);
+    tracker.mark(0, 100, 100, '2024-01-01');
+    tracker.mark(0, 0, 0, '2024-01-02');
+    const stats = tracker.stats();
+    near(stats.twr, -100);
+    near(stats.drawdown, 100);
+});

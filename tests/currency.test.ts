@@ -43,13 +43,31 @@ test('all currencies change the account economics, formatted labels and exports'
         } else assert.ok(r.metrics.totalFxFees > 0);
         const report=reportData([r],params);
         assert.ok(report.ledger[0].includes('Close '+currency));
+        assert.equal(report.settings.filter(row => String(row[0]).toLowerCase() === 'currency').length, 1);
         assert.ok(report.settings.some(row => row[0] === 'Currency' && row[1] === currency));
         if (currency !== 'USD') {
             assert.ok(formatCurrency(200,'en-US',currency).includes(currency));
             assert.ok(formatCurrencyAxis(200,currency).includes(currency));
+            assert.equal(formatCurrencyAxis(-500,currency), `-${currency} 500`);
             assert.equal(currencyLabel('Deposit ($)',currency),'Deposit ('+currency+')');
+        } else {
+            assert.equal(formatCurrencyAxis(-500,'USD'), '-$500');
+            assert.equal(formatCurrencyAxis(-1500,'USD'), '-$1.5k');
         }
     }
+});
+
+test('portfolioReport localizes shortfallUsd header to the account currency', async () => {
+    const { portfolioReport } = await import('../services/portfolioExport.ts');
+    const params = { ...defaults, currency:'EUR' as const, baseBudget:1000, depositLimit:1000,
+        portfolio:true, allocations:[{asset:'BTC',weight:50},{asset:'EXSA',weight:50}] };
+    const history = attachRates(prices, rates, 'EUR');
+    const result = runPortfolio(params, { BTC: history, EXSA: history });
+    const report = portfolioReport(result, params, null, false, [result]);
+    assert.ok(report.summary.some(row => row[0] === 'shortfallEUR'));
+    assert.ok(!report.summary.some(row => row[0] === 'shortfallUsd'));
+    assert.ok(report.comparison[0].includes('shortfallEUR'));
+    assert.ok(!report.comparison[0].includes('shortfallUsd'));
 });
 
 test('portfolio and stress studies revalue holdings at each close in the chosen base currency', () => {

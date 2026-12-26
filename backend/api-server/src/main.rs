@@ -1,7 +1,7 @@
 //! Historical Price Data API Server
 //!
 //! Serves price data from SQLite database via HTTP.
-//! Endpoint: GET /api/history/:symbol
+//! Endpoints: GET /api/history/{symbol}, GET /api/rates, GET /health
 
 use axum::{
     Router,
@@ -79,9 +79,19 @@ fn data_ready(conn: &Connection) -> rusqlite::Result<bool> {
 
 /// Data readiness checks availability, not market freshness.
 async fn health(State(state): State<Arc<AppState>>) -> Result<&'static str, StatusCode> {
-    match state.open().and_then(|conn| data_ready(&conn)) {
-        Ok(true) => Ok("OK"),
-        _ => Err(StatusCode::SERVICE_UNAVAILABLE),
+    let result =
+        tokio::task::spawn_blocking(move || state.open().and_then(|conn| data_ready(&conn))).await;
+    match result {
+        Ok(Ok(true)) => Ok("OK"),
+        Ok(Ok(false)) => Err(StatusCode::SERVICE_UNAVAILABLE),
+        Ok(Err(e)) => {
+            error!("Health check database error: {}", e);
+            Err(StatusCode::SERVICE_UNAVAILABLE)
+        }
+        Err(e) => {
+            error!("Health check task failed: {}", e);
+            Err(StatusCode::SERVICE_UNAVAILABLE)
+        }
     }
 }
 
@@ -110,22 +120,31 @@ async fn get_history(
         ));
     }
 
-    // Open database connection
-    let conn = state.open().map_err(|e| {
-        error!("Database open error ({}): {}", state.db_path.display(), e);
+    let query_symbol = symbol_upper.clone();
+    let data = tokio::task::spawn_blocking(move || {
+        let conn = state.open().map_err(|e| {
+            error!("Database open error ({}): {}", state.db_path.display(), e);
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Internal server error".to_string(),
+            )
+        })?;
+        load_history(&conn, &query_symbol).map_err(|e| {
+            error!("Database query error for {}: {}", query_symbol, e);
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Internal server error".to_string(),
+            )
+        })
+    })
+    .await
+    .map_err(|e| {
+        error!("History query task failed for {}: {}", symbol_upper, e);
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             "Internal server error".to_string(),
         )
-    })?;
-
-    let data = load_history(&conn, &symbol_upper).map_err(|e| {
-        error!("Database query error for {}: {}", symbol_upper, e);
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Internal server error".to_string(),
-        )
-    })?;
+    })??;
 
     if data.is_empty() {
         return Err((
@@ -192,14 +211,20 @@ fn load_rates(conn: &Connection) -> rusqlite::Result<Vec<Rates>> {
 }
 
 async fn get_rates(State(state): State<Arc<AppState>>) -> Result<Json<Vec<Rates>>, StatusCode> {
-    state
-        .open()
-        .and_then(|conn| load_rates(&conn))
-        .map(Json)
+    let rows = tokio::task::spawn_blocking(move || state.open().and_then(|conn| load_rates(&conn)))
+        .await
+        .map_err(|e| {
+            error!("Exchange rates task failed: {}", e);
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?
         .map_err(|e| {
             error!("Exchange rates unavailable: {}", e);
             StatusCode::INTERNAL_SERVER_ERROR
-        })
+        })?;
+    if rows.is_empty() {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    Ok(Json(rows))
 }
 
 #[tokio::main]
@@ -318,5 +343,32 @@ mod tests {
         assert_eq!(gbp[0].usd_rate, Some(1.4));
         assert_eq!(gbp[1].usd_rate, None);
         assert_eq!(load_history(&conn, "VT").unwrap()[0].usd_rate, Some(1.0));
+    }
+
+    #[tokio::test]
+    async fn rates_endpoint_returns_404_when_empty_and_ok_when_populated() {
+        let db_path = env::temp_dir().join(format!("rates-test-{}.db", std::process::id()));
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE usd_rates(date TEXT PRIMARY KEY, eur REAL, gbp REAL, cny REAL, hkd REAL, jpy REAL);",
+        )
+        .unwrap();
+        let state = Arc::new(AppState {
+            db_path: db_path.clone(),
+        });
+        assert_eq!(
+            get_rates(State(state.clone())).await.unwrap_err(),
+            StatusCode::NOT_FOUND
+        );
+        conn.execute(
+            "INSERT INTO usd_rates VALUES ('2025-01-02', 1.1, 1.3, NULL, 0.13, 0.007)",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+        let Json(rows) = get_rates(State(state)).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].cny, None);
+        let _ = std::fs::remove_file(db_path);
     }
 }

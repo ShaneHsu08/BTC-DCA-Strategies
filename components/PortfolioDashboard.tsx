@@ -14,12 +14,15 @@ const pct = (n?: number | null) => n == null ? '—' : formatPercentage(n);
 const color = (index: number) => CHART_COLORS[index % CHART_COLORS.length].stroke;
 type View = 'overview' | 'risk' | 'orders' | Study;
 
-export function PortfolioDashboard({ results, params }: { results: Portfolio[]; params: SimulationParams }) {
+export function PortfolioDashboard({ results, params, isLoading = false }: {
+    results: Portfolio[]; params: SimulationParams; isLoading?: boolean;
+}) {
     const [active, setActive] = useState(0);
     const [controls, setControls] = useState<Partial<Record<Study, Options>>>({});
     const [compareNav, setCompareNav] = useState(false);
     const [showRequests, setShowRequests] = useState(false);
-    const result = results[active];
+    const safeActive = active < results.length ? active : 0;
+    const result = results[safeActive];
     const { t, getLocale } = useLanguage();
     const [view, setView] = useState<View>('overview');
     const [lookback, setLookback] = useState(0);
@@ -28,6 +31,11 @@ export function PortfolioDashboard({ results, params }: { results: Portfolio[]; 
     const [filter, setFilter] = useState('');
     const [message, setMessage] = useState('');
     const [busy, setBusy] = useState(false);
+    React.useEffect(() => {
+        if (active >= results.length) setActive(0);
+        setPage(0);
+        if (filter && !result.positions.some(p => p.asset === filter)) setFilter('');
+    }, [results]);
     const { currency, points, positions, annual, metrics, benchmark, sessions } = result;
     const risk = React.useMemo(() => !metrics.finalValue && !target ? null : portfolioRisk(sessions,
         positions.map(p => (target ? p.target : p.weight)/100),annual,lookback), [result,lookback,target]);
@@ -62,6 +70,7 @@ export function PortfolioDashboard({ results, params }: { results: Portfolio[]; 
     }
 
     return <div className="report portfolio space-y-5">
+        {isLoading && <div className="panel py-6 text-center no-print" role="status">{t('results.loading')}</div>}
         <nav className="study-nav no-print">
             {(['overview','risk','orders'] as const).map(k => <button key={k} aria-pressed={view === k}
                 onClick={() => setView(k)}>{t('portfolio.'+k)}</button>)}
@@ -69,12 +78,12 @@ export function PortfolioDashboard({ results, params }: { results: Portfolio[]; 
                 onClick={() => setView(k)}>{t('research.'+k)}</button>)}
         </nav>
         {view === 'rolling' || view === 'stress' || view === 'sensitivity' ?
-            <div key={view}><Research params={params} mode={view} previous={controls[view]}
+            <div key={JSON.stringify(params) + view}><Research params={params} mode={view} previous={controls[view]}
                 remember={options => setControls(prev => ({ ...prev, [view]: options }))} /></div> : <>
         <div>
             <div className="flex items-center justify-between flex-wrap gap-3">
                 <h2 className="font-semibold text-xl">{t('portfolio.title')} · {currency} · {t('portfolio.' + params.rebalance)}</h2>
-                <select className="strategy-choice no-print" aria-label={t('plan.strategy')} value={active}
+                <select className="strategy-choice no-print" aria-label={t('plan.strategy')} value={safeActive}
                     onChange={e => select(Number(e.target.value))}>
                     {results.map((r,i) => <option key={r.strategyName} value={i}>{t('strategies.'+r.strategyName)}</option>)}
                 </select>
@@ -99,8 +108,8 @@ export function PortfolioDashboard({ results, params }: { results: Portfolio[]; 
             <div className="scroll-table"><table className="portfolio-strategies">
                 {labels(['strategy','deposits','value','netProfit','xirr','drawdown','fees','shortfallCount'])}
                 <tbody>{results.map(({strategyName, metrics:m},i) =>
-                    <tr key={strategyName} className={active === i ? 'bg-primary/10' : ''}>
-                        <th><button className="hover:underline cursor-pointer" aria-pressed={active === i} onClick={() => select(i)}>
+                    <tr key={strategyName} className={safeActive === i ? 'bg-primary/10' : ''}>
+                        <th><button className="hover:underline cursor-pointer" aria-pressed={safeActive === i} onClick={() => select(i)}>
                             {t('strategies.'+strategyName)}
                         </button></th>
                         <td>{money(m.deposits)}</td><td>{money(m.finalValue)}</td><td>{money(m.netProfit)}</td>
@@ -124,12 +133,12 @@ export function PortfolioDashboard({ results, params }: { results: Portfolio[]; 
                     <LineChart data={chart} margin={{top:8,left:0,right:12,bottom:0}}>
                         <CartesianGrid {...CHART_STYLES.grid} />
                         <XAxis dataKey="date" {...CHART_STYLES.xAxis} minTickGap={26} tickFormatter={d => d.slice(0,7)} />
-                        <YAxis width={88} {...CHART_STYLES.yAxis} tickFormatter={v => compareNav ? v + '%' : formatCurrencyAxis(v,currency)} />
+                        <YAxis width={88} {...CHART_STYLES.yAxis} tickFormatter={v => compareNav ? Number(Number(v).toFixed(1)) + '%' : formatCurrencyAxis(v,currency)} />
                         <Tooltip {...CHART_STYLES.tooltip} formatter={compareNav ? pct : money} />
                         <Legend {...CHART_STYLES.legend} />
                         {compareNav ? results.map((r,i) =>
                             <Line key={r.strategyName} dataKey={r.strategyName} name={t('strategies.'+r.strategyName)}
-                                stroke={color(i)} strokeWidth={i === active ? 2.8 : 1.6} dot={false} isAnimationActive={false} />
+                                stroke={color(i)} strokeWidth={i === safeActive ? 2.8 : 1.6} dot={false} isAnimationActive={false} />
                         ) : ['deposits','baseline','total'].map((k,i) => <Line key={k} dataKey={k}
                             name={t('portfolio.'+k)} stroke={['#94a3b8','#e7a234','#3984fa'][i]}
                             dot={false} strokeWidth={i === 2 ? 2.5 : 1.7} strokeDasharray={i === 2 ? undefined : '5 4'}
@@ -242,8 +251,10 @@ export function PortfolioDashboard({ results, params }: { results: Portfolio[]; 
             </table></div>}
             <div className="flex items-center justify-between">
                 <span>{rowCount ? `${page*pageSize+1}–${Math.min(rowCount,(page+1)*pageSize)} / ${rowCount}` : t('plan.empty')}</span>
-                <button className="action" disabled={page === 0} onClick={() => setPage(page-1)}>{t('plan.prev')}</button>
-                <button className="action" disabled={(page+1)*pageSize >= rowCount} onClick={() => setPage(page+1)}>{t('plan.next')}</button>
+                <div className="flex gap-2">
+                    <button className="action" disabled={page === 0} onClick={() => setPage(page-1)}>{t('plan.prev')}</button>
+                    <button className="action" disabled={(page+1)*pageSize >= rowCount} onClick={() => setPage(page+1)}>{t('plan.next')}</button>
+                </div>
             </div>
         </section>}
         </>}

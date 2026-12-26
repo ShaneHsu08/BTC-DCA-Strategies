@@ -201,7 +201,12 @@ export function Research({ params, mode, previous, remember }: ResearchProps) {
             };
             job.onerror = () => { if (active) setError('research.failure'); job.terminate(); };
             job.postMessage({ params, options, history });
-        }).catch(() => { if (active) setError('research.failure'); });
+        }).catch(e => {
+            if (!active) return;
+            const msg = e instanceof Error ? e.message : '';
+            setError(msg === 'Missing FX rate' ? 'error.missingFx'
+                : msg.startsWith('Invalid price history') ? 'error.invalidHistory' : 'research.failure');
+        });
         return () => { active = false; worker?.terminate(); };
     }, [params, options]);
 
