@@ -46,23 +46,23 @@ export const Header: React.FC = () => {
 
     return (
         <header className="sticky top-0 z-50 w-full border-b border-border/50 bg-background/80 backdrop-blur-xl supports-[backdrop-filter]:bg-background/60">
-            <div className="container mx-auto flex h-16 items-center justify-between px-4 md:px-8">
-                <div className="flex items-center gap-4">
+            <div className="max-w-[1480px] mx-auto flex h-16 items-center justify-between px-4 md:px-7">
+                <div className="flex items-center gap-2">
                     {/* Logo Container */}
                     <div className="p-2.5 rounded-xl bg-accent/10 border border-accent/20 hover:bg-accent/15 transition-colors duration-150">
-                        <BitcoinLogo className="w-7 h-7" />
+                        <BitcoinLogo className="w-5 h-5 sm:w-7 sm:h-7" />
                     </div>
 
                     {/* Title Section */}
                     <div>
                         <div className="flex items-center gap-2">
-                            <h1 className="text-lg md:text-xl font-bold tracking-tight text-foreground text-balance">
+                            <h1 className="text-sm sm:text-lg md:text-xl font-bold tracking-tight text-foreground text-balance">
                                 {t('header.title')}
                             </h1>
                             {/* Status badge */}
                             <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase tracking-wider bg-primary/10 text-primary border border-primary/20">
                                 <span className="w-1.5 h-1.5 rounded-full bg-green-500" />
-                                Live
+                                v3.1
                             </span>
                         </div>
                     </div>
@@ -70,7 +70,7 @@ export const Header: React.FC = () => {
                 
                 <div className="flex items-center gap-3 md:gap-4">
                     {/* Subtitle with icon */}
-                    <div className="hidden lg:flex items-center gap-2 text-sm text-muted-foreground border-r border-border/50 pr-4 mr-1">
+                    <div className="hidden xl:flex items-center gap-2 text-sm text-muted-foreground border-r border-border/50 pr-4 mr-1">
                         <ChartIcon className="w-4 h-4 text-primary/70" />
                         <span className="text-foreground/70">{t('header.subtitle')}</span>
                     </div>

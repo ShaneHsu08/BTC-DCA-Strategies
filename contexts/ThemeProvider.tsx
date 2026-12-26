@@ -23,7 +23,10 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode; defaultTheme?:
   ...props
 }) => {
   const [theme, setTheme] = useState<Theme>(
-    () => (localStorage.getItem(storageKey) as Theme) || defaultTheme
+    () => {
+      try { return (localStorage.getItem(storageKey) as Theme) || defaultTheme; }
+      catch { return defaultTheme; }
+    }
   );
 
   useEffect(() => {
@@ -35,7 +38,7 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode; defaultTheme?:
   const toggleTheme = () => {
     setTheme(prevTheme => {
       const newTheme = prevTheme === 'light' ? 'dark' : 'light';
-      localStorage.setItem(storageKey, newTheme);
+      try { localStorage.setItem(storageKey, newTheme); } catch { /* Session only. */ }
       return newTheme;
     });
   };
@@ -43,7 +46,7 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode; defaultTheme?:
   const value = {
     theme,
     setTheme: (theme: Theme) => {
-      localStorage.setItem(storageKey, theme);
+      try { localStorage.setItem(storageKey, theme); } catch { /* Session only. */ }
       setTheme(theme);
     },
     toggleTheme,

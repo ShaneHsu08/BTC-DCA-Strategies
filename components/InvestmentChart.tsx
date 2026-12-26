@@ -4,7 +4,7 @@ import type { StrategyResult } from '../types';
 import { formatCurrency } from '../utils';
 import { useLanguage } from '../i18n/LanguageProvider';
 import { getTranslatedStrategyName } from '../i18n';
-import { CHART_COLORS, CHART_STYLES, formatDateForChart } from './chartConfig';
+import { CHART_COLORS, CHART_STYLES, formatDateForChart, formatCurrencyAxis } from './chartConfig';
 
 interface InvestmentChartProps {
     data: StrategyResult[];
@@ -26,7 +26,8 @@ export const InvestmentChart: React.FC<InvestmentChartProps> = ({ data }) => {
         strategyName: getTranslatedStrategyName(strategy.strategyName, language)
     }));
 
-    const chartData = translatedData[0].timeSeries.map((_, index) => {
+    const chartData = translatedData[0].timeSeries.map((session, index) => {
+        if (!session.scheduled && !translatedData.some(s => s.timeSeries[index].requested !== 0)) return null;
         const point: { date: string;[key: string]: string | number } = {
             date: translatedData[0].timeSeries[index].date,
         };
@@ -34,14 +35,7 @@ export const InvestmentChart: React.FC<InvestmentChartProps> = ({ data }) => {
             point[strategy.strategyName] = strategy.timeSeries[index].periodInvestment;
         });
         return point;
-    });
-
-    const yAxisFormatter = (value: number) => {
-        if (Math.abs(value) >= 1000) {
-            return `$${(value / 1000).toFixed(0)}k`;
-        }
-        return `$${value}`;
-    };
+    }).filter(p => p !== null);
 
     const locale = getLocale();
 
@@ -65,14 +59,14 @@ export const InvestmentChart: React.FC<InvestmentChartProps> = ({ data }) => {
                     />
                     <YAxis
                         {...CHART_STYLES.yAxis}
-                        tickFormatter={yAxisFormatter}
-                        width={50}
+                        tickFormatter={(value:number) => formatCurrencyAxis(value,data[0].currency)}
+                        width={data[0].currency === 'USD' ? 65 : 90}
                         allowDataOverflow={true}
                         domain={['auto', 'auto']}
                     />
                     <Tooltip
                         {...CHART_STYLES.tooltip}
-                        formatter={(value: number) => formatCurrency(value, locale)}
+                        formatter={(value: number) => formatCurrency(value, locale, data[0].currency)}
                         cursor={{ fill: 'hsl(var(--primary) / 0.05)' }}
                     />
                     <Legend {...CHART_STYLES.legend} />
